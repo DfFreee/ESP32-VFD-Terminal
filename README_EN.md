@@ -1,6 +1,6 @@
 # ESP32-VFD-Terminal — Open-Source GP1247AI Desktop VFD Display
 
-[简体中文](README.md) | **English** | [Developer Guide (CN)](docs/DEVELOPER_GUIDE.md)
+[简体中文](README.md) | **English** | [Build Guide (CN)](docs/BUILD_GUIDE.md) | [Firmware Architecture (CN)](firmware/README.md) | [Developer Guide (CN)](docs/DEVELOPER_GUIDE.md)
 
 > **About This Project**
 >

@@ -1,6 +1,6 @@
 # GP1247AI 桌面 VFD 荧光屏多功能终端
 
-**简体中文** | [English](README_EN.md) | [二次开发指南](docs/DEVELOPER_GUIDE.md)
+**简体中文** | [English](README_EN.md) | [图文复刻指南](docs/BUILD_GUIDE.md) | [固件架构](firmware/README.md) | [二次开发指南](docs/DEVELOPER_GUIDE.md)
 
 > **关于本项目**
 >
