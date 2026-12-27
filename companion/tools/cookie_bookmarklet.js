@@ -1,0 +1,1 @@
+javascript:(function(){try{var ls=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);ls.push(k);}var s='=== document.cookie ===\n'+document.cookie+'\n\n=== localStorage keys ===\n'+ls.join('\n')+'\n\n(仅粘贴到本地 companion/config.json，切勿分享或提交仓库)';window.prompt('复制 Cookie / localStorage 键名（点确定后 Ctrl+C）',s);}catch(e){alert('读取失败: '+e);}})();

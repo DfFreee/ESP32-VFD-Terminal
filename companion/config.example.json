@@ -1,0 +1,38 @@
+{
+  "vfd_ip": "vfd.local",
+  "timeout_sec": 3.0,
+  "notify_bridge": {
+    "enabled": true,
+    "poll_interval_sec": 1.0,
+    "cooldown_sec": 3.0,
+    "allow_apps": [],
+    "ignore_apps": [
+      "Windows.SystemToast.SecurityAndMaintenance",
+      "Microsoft.Windows.Shell"
+    ],
+    "ai_done_keywords": [
+      "完成", "完工", "finished", "completed", "done", "succeeded", "ready", "PASS"
+    ],
+    "alert_keywords": [
+      "失败", "错误", "error", "failed", "异常", "余额不足"
+    ],
+    "default_priority": 0,
+    "default_melody": 0
+  },
+  "dorm_power": {
+    "enabled": false,
+    "interval_min": 30,
+    "card_slot": 0,
+    "low_threshold_yuan": 15.0,
+    "url": "",
+    "method": "POST",
+    "headers": {},
+    "cookie": "",
+    "body": {},
+    "json_path_balance": "data.balance",
+    "regex_balance": "",
+    "unit": "元",
+    "badge": "电费",
+    "title": "宿舍电费"
+  }
+}

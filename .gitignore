@@ -1,0 +1,69 @@
+# ============================================================================
+# GP1247AI Open Source — .gitignore
+# ============================================================================
+
+# --- Release staging & oversized files (>100MB GitHub hard limit) ---
+release_staging/
+hardware/ibom/*.html
+
+# --- Build outputs & dependency caches ---
+.pio/
+node_modules/
+dist/
+dist-ssr/
+target/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.o
+*.a
+*.elf
+*.map
+*.log
+*.tsbuildinfo
+*.local
+.venv/
+venv/
+.vite/
+.pytest_cache/
+tests/_tmp/
+tests/_sandbox/
+
+# --- Rebuildable binaries & bundles (distribute via GitHub Releases) ---
+studio/release_exe/
+studio/src-tauri/target/
+studio/src-tauri/resources/
+firmware/release/bin/
+firmware/release/*.exe
+*.exe
+*.dll
+*.msi
+*.nsis
+*.lnk
+*.pdb
+*.lib
+
+# --- Local credentials, secrets & runtime state ---
+.env
+.env.*
+*.env
+config.json
+companion/config.json
+state.json
+*.state.json
+.win_notify_state.json
+sensors.json
+*secret*
+*token*
+*.key
+*.pem
+lrc_cache/
+logs/
+
+# --- OS & editor junk ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

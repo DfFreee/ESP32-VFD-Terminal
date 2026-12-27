@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+  body {
+    margin: 0; padding: 24px; width: 1920px; height: 1240px; box-sizing: border-box;
+    background: #0b1120; color: #e2e8f0;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .header {
+    display: flex; justify-content: space-between; align-items: baseline;
+    border-bottom: 2px solid #1e293b; padding-bottom: 10px; margin-bottom: 14px;
+  }
+  .h-title { font-size: 24px; font-weight: 800; color: #5eead4; }
+  .h-sub { font-size: 14px; color: #94a3b8; }
+  .grid {
+    display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 520px 520px; gap: 16px;
+  }
+  .card {
+    background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 12px;
+    display: flex; flex-direction: column;
+  }
+  .card-title { font-size: 15px; font-weight: 700; color: #38bdf8; margin-bottom: 6px; }
+  svg { width: 100%; height: 100%; }
+  .footer {
+    margin-top: 10px; font-size: 13px; color: #cbd5e1;
+    display: flex; justify-content: space-between;
+  }
+</style>
+</head>
+<body>
+<div class="header">
+  <div class="h-title">GP1247AI 外壳机械工程总览图 · 2mm 双亚克力直板 + 15° 3D打印摇篮底座 (#ENC-02)</div>
+  <div class="h-sub">夹层总厚 35.6 mm | 激光割缝补偿 ±0.08 mm | 底座槽公差 +0.45 mm | STL 636 Tris / 90.5 cm³</div>
+</div>
+
+<div class="grid">
+  <!-- 1. FRONT VIEW -->
+  <div class="card">
+    <div class="card-title">① 正视图 Front View（2mm 烟灰滤光亚克力 + VFD1 + 雷达透波区 + 底座前唇 5.0 mm）</div>
+    <svg viewBox="-35 -30 250 130">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#facc15"/>
+        </marker>
+      </defs>
+      <!-- Stand front silhouette (X=10.1..158.1, Y=-8..1.0) -->
+      <rect x="10.1" y="52.0" width="148.0" height="9.0" rx="2" fill="#334155" stroke="#64748b" stroke-width="0.6"/>
+      <!-- Front Acrylic 176.2x61.0 (X=-4..172.2, Y_svg=-4..57 -> flip Y: Y_svg = 53 - Y_up) -->
+      <rect x="-4" y="-4" width="176.2" height="61.0" rx="5" fill="#1e293b" fill-opacity="0.55" stroke="#38bdf8" stroke-width="0.9"/>
+      <!-- PCB outline -->
+      <rect x="0" y="0" width="168.2" height="53.0" rx="1" fill="none" stroke="#475569" stroke-width="0.6" stroke-dasharray="2 1.5"/>
+      <!-- VFD Glass 150x48 -->
+      <rect x="8.95" y="0.95" width="150.0" height="48.0" rx="1" fill="#0f292e" stroke="#2dd4bf" stroke-width="0.7"/>
+      <!-- VFD Active 122x32 -->
+      <rect x="22.95" y="8.95" width="122.0" height="32.0" fill="#14b8a6" fill-opacity="0.22" stroke="#5eead4" stroke-width="0.8"/>
+      <text x="84.1" y="26.45" fill="#5eead4" font-size="6.5" font-weight="700" text-anchor="middle">12:47</text>
+      <text x="84.1" y="34.95" fill="#99f6e4" font-size="3.6" text-anchor="middle">GP1247AI Active 122.0 × 32.0 mm</text>
+      <!-- LD2410B -->
+      <rect x="1.0" y="11.0" width="7.0" height="26.0" fill="#0d9488" fill-opacity="0.55" stroke="#2dd4bf" stroke-width="0.6"/>
+      <text x="4.5" y="24.0" fill="#ccfbf1" font-size="2.8" text-anchor="middle" transform="rotate(-90 4.5 24.0)">LD2410B</text>
+      <!-- Exhaust -->
+      <circle cx="20.95" cy="24.95" r="6.0" fill="none" stroke="#eab308" stroke-width="0.6" stroke-dasharray="1.5 1.2"/>
+      <!-- 4 Mounting holes -->
+      <circle cx="4.0" cy="49.0" r="2.8" fill="none" stroke="#f59e0b" stroke-width="0.6"/><circle cx="4.0" cy="49.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.5"/><circle cx="164.2" cy="49.0" r="2.8" fill="none" stroke="#f59e0b" stroke-width="0.6"/><circle cx="164.2" cy="49.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.5"/><circle cx="164.2" cy="4.0" r="2.8" fill="none" stroke="#f59e0b" stroke-width="0.6"/><circle cx="164.2" cy="4.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.5"/><circle cx="4.0" cy="4.0" r="2.8" fill="none" stroke="#f59e0b" stroke-width="0.6"/><circle cx="4.0" cy="4.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.5"/>
+      <!-- Dimensions -->
+      <line x1="-4" y1="-12" x2="172.2" y2="-12" stroke="#facc15" stroke-width="0.6" marker-start="url(#arr)" marker-end="url(#arr)"/>
+      <text x="84.1" y="-14.5" fill="#facc15" font-size="4.6" text-anchor="middle">前板宽 176.2 mm（外扩 4.0 mm）</text>
+      <line x1="-15" y1="-4" x2="-15" y2="57" stroke="#facc15" stroke-width="0.6" marker-start="url(#arr)" marker-end="url(#arr)"/>
+      <text x="-18" y="26.5" fill="#facc15" font-size="4.6" text-anchor="middle" transform="rotate(-90 -18 26.5)">高 61.0 mm</text>
+      <text x="84.1" y="69" fill="#94a3b8" font-size="4.2" text-anchor="middle">底座前唇 5.0 mm（≤6mm，完全避让底部M3螺丝、VFD有效区与雷达）</text>
+    </svg>
+  </div>
+
+  <!-- 2. REAR VIEW -->
+  <div class="card">
+    <div class="card-title">② 后视图 Rear View（2mm 透明背板 · 完整对称矩形 + Type-C 16×10 R3 开孔）</div>
+    <svg viewBox="-35 -30 250 130">
+      <!-- Rear Acrylic clean symmetric contour (176.2 x 61.0 mm, R5) -->
+      <rect x="-4" y="-4" width="176.2" height="61.0" rx="5"
+            fill="#0ea5e9" fill-opacity="0.14" stroke="#38bdf8" stroke-width="0.9"/>
+      <!-- PCB outline -->
+      <rect x="0" y="0" width="168.2" height="53.0" rx="1" fill="none" stroke="#475569" stroke-width="0.6" stroke-dasharray="2 1.5"/>
+      <!-- USB1 cutout at mirrored X = 168.2 - 84.1 = 84.1, Y_svg = 53 - 34.59 = 18.41 -->
+      <rect x="76.1" y="13.41" width="16.0" height="10.0" rx="3" fill="#0b1120" stroke="#f43f5e" stroke-width="0.9"/>
+      <text x="84.1" y="29.0" fill="#fda4af" font-size="3.8" text-anchor="middle">Type-C 孔 16×10 R3 (84.1, -18.4)</text>
+      <!-- U6 (mirrored X = 168.2 - 118.62 = 49.58, Y_svg = 53 - 12.11 = 40.89) -->
+      <rect x="38.6" y="36.1" width="22.0" height="9.6" fill="#ef4444" fill-opacity="0.35" stroke="#f87171" stroke-width="0.7"/>
+      <text x="49.6" y="42.0" fill="#fecaca" font-size="3.4" text-anchor="middle">U6 (H=12mm)</text>
+      <!-- SW1/SW2/SW3 mirrored -->
+      <rect x="90.4" y="1.0" width="11.0" height="5.2" fill="#0284c7" fill-opacity="0.6" stroke="#7dd3fc" stroke-width="0.6"/>
+      <rect x="106.3" y="0.2" width="6.5" height="3.8" fill="#0284c7" fill-opacity="0.6" stroke="#7dd3fc" stroke-width="0.5"/>
+      <rect x="115.4" y="0.2" width="6.5" height="3.8" fill="#0284c7" fill-opacity="0.6" stroke="#7dd3fc" stroke-width="0.5"/>
+      <text x="105.2" y="-8.5" fill="#7dd3fc" font-size="4.0" text-anchor="middle">顶边 15mm 开放间隙（屋檐仅 4mm，食指直接拨按 SW1~3）</text>
+      <!-- AHT20 / J2 / LDR1 mirrored -->
+      <rect x="152.2" y="41.7" width="3.5" height="3.5" fill="#14b8a6" stroke="#5eead4" stroke-width="0.5"/>
+      <text x="150" y="49.0" fill="#5eead4" font-size="3.2" text-anchor="middle">AHT20</text>
+      <rect x="147.5" y="1.2" width="5.0" height="4.2" fill="#f59e0b" fill-opacity="0.6" stroke="#fcd34d" stroke-width="0.5"/>
+      <text x="150" y="9.2" fill="#fde68a" font-size="3.2" text-anchor="middle">LDR1</text>
+      <!-- 4 Mounting holes -->
+      <circle cx="4.0" cy="49.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.6"/><circle cx="164.2" cy="49.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.6"/><circle cx="164.2" cy="4.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.6"/><circle cx="4.0" cy="4.0" r="1.65" fill="#0b1120" stroke="#facc15" stroke-width="0.6"/>
+      <text x="84.1" y="69" fill="#94a3b8" font-size="4.2" text-anchor="middle">注意：背板视角已按后视镜像绘制；单通铜柱内牙深建议 ≥9mm 或加 1 枚 M3 垫片</text>
+    </svg>
+  </div>
+
+  <!-- 3. LEFT CROSS SECTION (15 DEG + 35.6 MM STACKUP) -->
+  <div class="card">
+    <div class="card-title">③ 左侧关键剖面图 Left Section（15° 仰角 · 35.6 mm 夹层 · 间隙与重心验证）</div>
+    <svg viewBox="-88 -86 164 102">
+      <!-- Desk line Z=0 -->
+      <line x1="-82" y1="0" x2="68" y2="0" stroke="#475569" stroke-width="0.8"/>
+      <text x="64" y="-2.5" fill="#64748b" font-size="3.4" text-anchor="end">桌面 Z=0</text>
+      <!-- Stand profile (scaled 1:1 in mm, Y_svg = -Z_up, X_svg = Y_back) -->
+      <polygon points="-20.5,0 39.0,0 39.0,-5.0 37.5,-6.5 28.0,-9.0 26.5,-20.5 22.7,-21.6 18.0,-4.2 -16.8,-13.5 -15.5,-18.4 -19.4,-17.3 -19.5,-3.0"
+               fill="#334155" stroke="#94a3b8" stroke-width="0.7"/>
+      <!-- Tilted Assembly Group (rotated +15 deg around P_fb) -->
+      <g transform="translate(-16.82, -13.53) rotate(15)">
+        <!-- Front 2mm acrylic -->
+        <rect x="0" y="-61.0" width="2.0" height="61.0" fill="#38bdf8" fill-opacity="0.35" stroke="#38bdf8" stroke-width="0.5"/>
+        <!-- Front Standoff 15mm -->
+        <rect x="2.0" y="-55.0" width="15.0" height="4.5" fill="#eab308" fill-opacity="0.7" stroke="#facc15" stroke-width="0.4"/>
+        <rect x="2.0" y="-10.5" width="15.0" height="4.5" fill="#eab308" fill-opacity="0.7" stroke="#facc15" stroke-width="0.4"/>
+        <!-- VFD Glass (10mm) + Spacer (3.5mm) -->
+        <rect x="3.5" y="-56.0" width="10.0" height="48.0" fill="#14b8a6" fill-opacity="0.45" stroke="#2dd4bf" stroke-width="0.6"/>
+        <rect x="13.5" y="-51.0" width="3.5" height="38.0" fill="#1e293b" stroke="#64748b" stroke-width="0.4"/>
+        <!-- Exhaust cap 2.5mm -->
+        <rect x="14.5" y="-38.0" width="2.5" height="12.0" fill="#f59e0b" fill-opacity="0.6" stroke="#fbbf24" stroke-width="0.4"/>
+        <!-- PCB 1.6mm -->
+        <rect x="17.0" y="-57.0" width="1.6" height="53.0" fill="#0f172a" stroke="#94a3b8" stroke-width="0.6"/>
+        <!-- U6 12mm -->
+        <rect x="18.6" y="-21.0" width="12.0" height="9.6" fill="#ef4444" fill-opacity="0.6" stroke="#f87171" stroke-width="0.5"/>
+        <!-- USB1 10mm -->
+        <rect x="18.6" y="-42.0" width="10.0" height="6.5" fill="#94a3b8" fill-opacity="0.6" stroke="#cbd5e1" stroke-width="0.5"/>
+        <!-- Rear Standoff 15mm -->
+        <rect x="18.6" y="-55.0" width="15.0" height="4.5" fill="#eab308" fill-opacity="0.7" stroke="#facc15" stroke-width="0.4"/>
+        <rect x="18.6" y="-10.5" width="15.0" height="4.5" fill="#eab308" fill-opacity="0.7" stroke="#facc15" stroke-width="0.4"/>
+        <!-- Rear 2mm acrylic -->
+        <rect x="33.6" y="-61.0" width="2.0" height="61.0" fill="#38bdf8" fill-opacity="0.25" stroke="#38bdf8" stroke-width="0.5"/>
+        <!-- M3x10 Screw Heads -->
+        <rect x="-2.2" y="-55.0" width="2.2" height="5.0" fill="#e2e8f0"/>
+        <rect x="-2.2" y="-10.5" width="2.2" height="5.0" fill="#e2e8f0"/>
+        <rect x="35.6" y="-55.0" width="2.2" height="5.0" fill="#e2e8f0"/>
+        <rect x="35.6" y="-10.5" width="2.2" height="5.0" fill="#e2e8f0"/>
+        <!-- Stackup dimension -->
+        <line x1="0" y1="-65.5" x2="35.6" y2="-65.5" stroke="#facc15" stroke-width="0.6"/>
+        <text x="17.8" y="-68.0" fill="#facc15" font-size="3.8" font-weight="700" text-anchor="middle">夹层总厚 35.6 mm (槽宽 36.05)</text>
+      </g>
+      <!-- Non-overlapping Callouts on Left with leader lines -->
+      <line x1="-29" y1="-55" x2="-2.5" y2="-55" stroke="#5eead4" stroke-width="0.45" stroke-dasharray="1.2 1"/>
+      <text x="-84" y="-54" fill="#5eead4" font-size="3.6">VFD前表面 → 前板间隙 = 1.5 mm</text>
+
+      <line x1="-29" y1="-44" x2="4" y2="-44" stroke="#fbbf24" stroke-width="0.45" stroke-dasharray="1.2 1"/>
+      <text x="-84" y="-43" fill="#fbbf24" font-size="3.6">抽气嘴(2.5mm) → PCB = 1.0 mm</text>
+
+      <line x1="-29" y1="-31" x2="10" y2="-31" stroke="#fca5a5" stroke-width="0.45" stroke-dasharray="1.2 1"/>
+      <text x="-84" y="-30" fill="#fca5a5" font-size="3.6">U6(12.0mm) → 后板间隙 = 3.0 mm</text>
+
+      <text x="-84" y="-17" fill="#cbd5e1" font-size="3.6">后仰倾角 = 15.0° | 前唇高 5.0 mm</text>
+      <text x="-84" y="-10" fill="#34d399" font-size="3.6">重心投影 +9.5 mm（正落底座中点）</text>
+    </svg>
+  </div>
+
+  <!-- 4. BOM & PROCESS CARD -->
+  <div class="card">
+    <div class="card-title">④ 机械契约与加工工艺清单（可直接下单打样）</div>
+    <svg viewBox="0 0 560 320">
+      <rect x="8" y="8" width="544" height="304" rx="10" fill="#111c33" stroke="#1e293b" stroke-width="1.5"/>
+      <text x="24" y="38" fill="#5eead4" font-size="15" font-weight="700">1. 亚克力激光切割（DXF）</text>
+      <text x="34" y="60" fill="#e2e8f0" font-size="13">• front_panel_2mm.dxf：2.0 mm 烟灰半透亚克力（透光 25%~35%），176.2×61.0 mm R5</text>
+      <text x="34" y="80" fill="#e2e8f0" font-size="13">• rear_panel_2mm.dxf ：2.0 mm 高透/烟灰亚克力，176.2×61.0 mm R5 + Type-C 16×10 R3 孔</text>
+      <text x="34" y="100" fill="#94a3b8" font-size="12.5">• 割缝补偿：已按单边 0.08 mm 预补偿（外框 +0.08 / 孔 -0.08），4孔实成 Ø3.30 mm</text>
+
+      <text x="24" y="136" fill="#38bdf8" font-size="15" font-weight="700">2. 3D 打印倾斜底座（STL）</text>
+      <text x="34" y="158" fill="#e2e8f0" font-size="13">• tilt_stand_15deg.stl：148.0×60.9×21.6 mm，槽宽 36.05 mm（双侧总间隙 +0.45 mm）</text>
+      <text x="34" y="178" fill="#e2e8f0" font-size="13">• 推荐工艺：FDM 哑光黑/深灰 PLA+ 或 PETG，层高 0.20 mm，壁厚 4 圈（1.6 mm），填充 20%</text>
+      <text x="34" y="198" fill="#34d399" font-size="12.5">• 零支撑设计：底面平放热床直接打印；底面预留 4 处 16×10×0.8 mm 硅胶防滑垫沉槽</text>
+
+      <text x="24" y="234" fill="#fbbf24" font-size="15" font-weight="700">3. 紧固件采购与防顶底检查（适配自备 M3×10 螺丝）</text>
+      <text x="34" y="256" fill="#e2e8f0" font-size="13">• 自备：M3 × 10 mm 螺丝 × 8（穿 2mm 亚克力后拧入铜柱 8.0 mm）</text>
+      <text x="34" y="276" fill="#e2e8f0" font-size="13">• 需购：M3 × 15 mm 双通铜柱 × 4（前） + M3 × 15+6 mm 单通铜柱 × 4（后）</text>
+      <text x="34" y="296" fill="#fda4af" font-size="12.5">⚠ 确认后单通铜柱内螺纹深 ≥ 9 mm（若仅 6~7 mm 请在后螺丝帽下垫 1 枚 M3 垫片防顶底）</text>
+    </svg>
+  </div>
+</div>
+
+<div class="footer">
+  <span>参数化脚本：enclosure/generate_enclosure.py</span>
+  <span>核对基线：GP1247AI_PCB_Data_v1.0.json + #ENC-02 冻结契约</span>
+  <span>氢基米（结构师）出图 · 零干涉校验通过</span>
+</div>
+</body>
+</html>

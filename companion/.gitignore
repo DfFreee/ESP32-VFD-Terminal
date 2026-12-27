@@ -1,0 +1,13 @@
+# Local secrets & runtime state (never commit real cookie/token/authCode/openid)
+config.json
+state.json
+*.state.json
+.win_notify_state.json
+*.log
+logs/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+tests/_tmp/
+tests/_sandbox/
