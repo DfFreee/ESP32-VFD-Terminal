@@ -1,5 +1,6 @@
 use crate::usb_native::UsbManager;
 use crate::wifi_proxy::is_safe_vfd_host;
+use base64::Engine;
 use chrono::Local;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use std::time::Duration;
 use tauri::State;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 
 const MAX_CALL_LOGS: usize = 20;
 
@@ -78,7 +79,7 @@ impl OpenApiServer {
                 cfg: OpenApiConfig::default(),
                 running: false,
                 transport_mode: "disconnected".to_string(),
-                wifi_host: "192.168.137.63".to_string(),
+                wifi_host: "vfd.local".to_string(),
                 logs: VecDeque::with_capacity(MAX_CALL_LOGS),
                 stop_tx: None,
             })),
@@ -150,15 +151,21 @@ impl OpenApiServer {
                     return;
                 }
             };
+            let sem = Arc::new(Semaphore::new(32));
             loop {
                 tokio::select! {
                     _ = &mut stop_rx => break,
                     accepted = listener.accept() => {
                         match accepted {
                             Ok((stream, _)) => {
+                                let Ok(permit) = sem.clone().try_acquire_owned() else {
+                                    drop(stream);
+                                    continue;
+                                };
                                 let sh = shared.clone();
                                 let um = usb.clone();
                                 tauri::async_runtime::spawn(async move {
+                                    let _permit = permit;
                                     let _ = handle_conn(stream, sh, um).await;
                                 });
                             }
@@ -179,8 +186,14 @@ impl OpenApiServer {
         let mut next = cfg;
         next.port = port;
         let should_start = next.enabled;
-        if let Ok(mut g) = self.shared.lock() {
+        let already_same_port = {
+            let mut g = self.shared.lock().map_err(|_| "锁异常".to_string())?;
+            let same = g.running && g.cfg.port == port && should_start;
             g.cfg = next;
+            same
+        };
+        if already_same_port {
+            return Ok(self.status());
         }
         if should_start {
             self.start_with_runtime(port)?;
@@ -217,7 +230,7 @@ pub fn build_openapi_spec(port: u16) -> serde_json::Value {
         "openapi": "3.0.3",
         "info": {
             "title": "GP1247AI Studio Local Open API",
-            "version": "1.0.0",
+            "version": "1.2.0",
             "description": "Local loopback API (127.0.0.1) to control GP1247AI VFD Terminal transparently over Wi-Fi or USB."
         },
         "servers": [{ "url": format!("http://127.0.0.1:{port}") }],
@@ -245,16 +258,78 @@ pub fn build_openapi_spec(port: u16) -> serde_json::Value {
                 "post": {
                     "summary": "Preview built-in buzzer melody (0..5 or chord/pomo/msg/ai/sit/level)"
                 }
+            },
+            "/v1/canvas/frame": {
+                "post": {
+                    "summary": "Push raw 4048B 2-bit gray2 frame, JSON {pixels: base64(15939B 0..3)}, or {gray2_b64}"
+                }
+            },
+            "/v1/canvas/release": {
+                "post": {
+                    "summary": "Release external canvas takeover and return to device clock"
+                }
+            },
+            "/v1/input/events": {
+                "get": {
+                    "summary": "Poll intercepted hardware wheel/SW2 input events (?since=<seq>)"
+                }
             }
         }
     })
 }
 
-async fn write_http_json(stream: &mut TcpStream, code: u16, reason: &str, body: &str) {
+/// Fast packer: 253x63 array of 0..3 levels (15,939 B) -> 4,048 B [MSB 2024B][LSB 2024B] MSB-top layout.
+pub fn pack_pixels_to_gray2(pixels: &[u8]) -> Result<Vec<u8>, String> {
+    const W: usize = 253;
+    const H: usize = 63;
+    const PLANE: usize = 8 * W; // 2024
+    if pixels.len() != W * H {
+        return Err(format!("pixels length must be {}, got {}", W * H, pixels.len()));
+    }
+    let mut out = vec![0u8; PLANE * 2];
+    for y in 0..H {
+        let band_off = (y >> 3) * W;
+        let mask = 0x80u8 >> (y & 7);
+        let row_off = y * W;
+        for x in 0..W {
+            let lv = pixels[row_off + x] & 3;
+            if (lv & 2) != 0 {
+                out[band_off + x] |= mask;
+            }
+            if (lv & 1) != 0 {
+                out[PLANE + band_off + x] |= mask;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_allowed_origin(origin: &str) -> bool {
+    let o = origin.trim().to_ascii_lowercase();
+    o.starts_with("http://127.0.0.1:")
+        || o == "http://127.0.0.1"
+        || o.starts_with("http://localhost:")
+        || o == "http://localhost"
+        || o == "http://tauri.localhost"
+        || o == "https://tauri.localhost"
+        || o == "tauri://localhost"
+}
+
+async fn write_http_json_cors(
+    stream: &mut TcpStream,
+    code: u16,
+    reason: &str,
+    body: &str,
+    allow_origin: Option<&str>,
+) {
+    let cors_line = match allow_origin {
+        Some(o) if is_allowed_origin(o) => format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n"),
+        _ => String::new(),
+    };
     let resp = format!(
         "HTTP/1.1 {code} {reason}\r\n\
          Content-Type: application/json; charset=utf-8\r\n\
-         Access-Control-Allow-Origin: *\r\n\
+         {cors_line}\
          Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type, X-API-Key\r\n\
          Cache-Control: no-store\r\n\
@@ -265,6 +340,10 @@ async fn write_http_json(stream: &mut TcpStream, code: u16, reason: &str, body: 
     );
     let _ = stream.write_all(resp.as_bytes()).await;
     let _ = stream.flush().await;
+}
+
+async fn write_http_json(stream: &mut TcpStream, code: u16, reason: &str, body: &str) {
+    write_http_json_cors(stream, code, reason, body, None).await;
 }
 
 fn url_enc(s: &str) -> String {
@@ -305,11 +384,23 @@ async fn handle_conn(
     shared: Arc<Mutex<SharedState>>,
     usb: Arc<UsbManager>,
 ) -> Result<(), std::io::Error> {
-    let mut buf = vec![0u8; 16384];
+    let mut buf = vec![0u8; 32768];
     let mut total = 0usize;
-    // Read headers (and body if Content-Length fits)
+    let mut too_large = false;
+    // Read headers (and body if Content-Length fits) with 5s timeout & checked arithmetic
     loop {
-        let n = stream.read(&mut buf[total..]).await?;
+        if total >= buf.len() {
+            too_large = true;
+            break;
+        }
+        let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf[total..])).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => {
+                write_http_json(&mut stream, 408, "Request Timeout", r#"{"ok":false,"err":"timeout"}"#).await;
+                return Ok(());
+            }
+        };
         if n == 0 {
             break;
         }
@@ -327,13 +418,22 @@ async fn handle_conn(
                     }
                 })
                 .unwrap_or(0);
-            if total >= pos + 4 + cl || total >= buf.len() {
+            let Some(expected_total) = pos.checked_add(4).and_then(|v| v.checked_add(cl)) else {
+                too_large = true;
+                break;
+            };
+            if expected_total > buf.len() {
+                too_large = true;
+                break;
+            }
+            if total >= expected_total {
                 break;
             }
         }
-        if total >= buf.len() {
-            break;
-        }
+    }
+    if too_large {
+        write_http_json(&mut stream, 413, "Payload Too Large", r#"{"ok":false,"err":"payload_too_large"}"#).await;
+        return Ok(());
     }
     if total == 0 {
         return Ok(());
@@ -343,16 +443,22 @@ async fn handle_conn(
         return Ok(());
     };
     let hdr_str = String::from_utf8_lossy(&buf[..hdr_end]).to_string();
-    let body_str = String::from_utf8_lossy(&buf[hdr_end + 4..total]).to_string();
+    let origin_hdr = hdr_str.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.eq_ignore_ascii_case("origin") { Some(v.trim().to_string()) } else { None }
+    });
+    let allow_origin = origin_hdr.as_deref().filter(|o| is_allowed_origin(o));
+    let body_bytes = &buf[hdr_end + 4..total];
+    let body_str = String::from_utf8_lossy(body_bytes).to_string();
     let mut lines = hdr_str.lines();
     let req_line = lines.next().unwrap_or("");
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_uppercase();
     let raw_path = parts.next().unwrap_or("/");
-    let path = raw_path.split('?').next().unwrap_or("/");
+    let (path, raw_query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
 
     if method == "OPTIONS" {
-        write_http_json(&mut stream, 204, "No Content", "").await;
+        write_http_json_cors(&mut stream, 204, "No Content", "", allow_origin).await;
         return Ok(());
     }
 
@@ -378,11 +484,23 @@ async fn handle_conn(
 
     // /v1/health & /v1/openapi.json stay accessible without API key for easy onboarding
     let public_route = path == "/v1/health" || path == "/v1/openapi.json";
+    // Reject cross-origin browser requests from non-loopback origins unless a valid X-API-Key is provided
+    if !public_route {
+        if let Some(ref orig) = origin_hdr {
+            if !is_allowed_origin(orig) && !check_api_key(true, &expected_key, api_key_hdr.as_deref()) {
+                if let Ok(mut g) = shared.lock() {
+                    push_log_locked(&mut g.logs, &method, path, 403, "blocked non-loopback origin");
+                }
+                write_http_json(&mut stream, 403, "Forbidden", r#"{"ok":false,"err":"forbidden_origin"}"#).await;
+                return Ok(());
+            }
+        }
+    }
     if !public_route && !check_api_key(require_key, &expected_key, api_key_hdr.as_deref()) {
         if let Ok(mut g) = shared.lock() {
             push_log_locked(&mut g.logs, &method, path, 401, "missing/invalid X-API-Key");
         }
-        write_http_json(&mut stream, 401, "Unauthorized", r#"{"ok":false,"err":"invalid_api_key"}"#).await;
+        write_http_json_cors(&mut stream, 401, "Unauthorized", r#"{"ok":false,"err":"invalid_api_key"}"#, allow_origin).await;
         return Ok(());
     }
 
@@ -391,7 +509,7 @@ async fn handle_conn(
             let connected = t_mode == "usb" || t_mode == "wifi";
             let j = serde_json::json!({
                 "ok": true,
-                "studioVersion": "1.0.0",
+                "studioVersion": "1.2.0",
                 "transportMode": t_mode,
                 "connected": connected,
                 "host": wifi_host
@@ -518,13 +636,105 @@ async fn handle_conn(
                 _ => (400, "Bad Request", r#"{"ok":false,"err":"invalid_slot_0_3"}"#.to_string(), "bad slot".to_string()),
             }
         }
+        ("POST", "/v1/canvas/frame") => {
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let frame_res: Result<Vec<u8>, String> = if body_bytes.len() == 4048 {
+                Ok(body_bytes.to_vec())
+            } else if body_bytes.len() == 2024 {
+                let mut g2 = Vec::with_capacity(4048);
+                g2.extend_from_slice(body_bytes);
+                g2.extend_from_slice(body_bytes);
+                Ok(g2)
+            } else {
+                (|| -> Result<Vec<u8>, String> {
+                    let v: serde_json::Value = serde_json::from_str(&body_str).map_err(|e| format!("bad_json: {e}"))?;
+                    if let Some(px_b64) = v.get("pixels").and_then(|x| x.as_str()) {
+                        let px = b64.decode(px_b64.trim()).map_err(|e| format!("bad_pixels_b64: {e}"))?;
+                        pack_pixels_to_gray2(&px)
+                    } else if let Some(g_b64) = v.get("gray2_b64").and_then(|x| x.as_str()) {
+                        let g = b64.decode(g_b64.trim()).map_err(|e| format!("bad_gray2_b64: {e}"))?;
+                        if g.len() == 4048 { Ok(g) } else { Err(format!("gray2_b64 must decode to 4048B, got {}", g.len())) }
+                    } else {
+                        Err("expect 4048B raw gray2, 2024B raw mono1, or JSON {pixels|gray2_b64}".into())
+                    }
+                })()
+            };
+            match frame_res {
+                Ok(gray2) if t_mode == "usb" => match usb.send_canvas_frame(&gray2) {
+                    Ok(_) => (200, "OK", r#"{"ok":true,"via":"usb","bytes":4048}"#.to_string(), "4048B usb".to_string()),
+                    Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e}).to_string(), e),
+                },
+                Ok(gray2) if is_safe_vfd_host(&wifi_host) => {
+                    match Client::builder().timeout(Duration::from_secs(3)).build() {
+                        Ok(c) => match c.post(format!("http://{wifi_host}/api/canvas/frame"))
+                            .header("Content-Type", "application/octet-stream")
+                            .body(gray2)
+                            .send()
+                            .await
+                        {
+                            Ok(r) if r.status().is_success() => {
+                                let txt = r.text().await.unwrap_or_else(|_| r#"{"ok":true}"#.to_string());
+                                (200, "OK", txt, "4048B wifi".to_string())
+                            }
+                            Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_canvas_err"}"#.to_string(), "http err".to_string()),
+                            Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
+                        },
+                        Err(e) => (500, "Internal Server Error", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "client err".to_string()),
+                    }
+                }
+                Ok(_) => (503, "Service Unavailable", r#"{"ok":false,"err":"disconnected"}"#.to_string(), "disconnected".to_string()),
+                Err(e) => (400, "Bad Request", serde_json::json!({"ok":false,"err":e}).to_string(), e),
+            }
+        }
+        ("POST", "/v1/canvas/release") => {
+            if t_mode == "usb" {
+                match usb.release_canvas() {
+                    Ok(_) => (200, "OK", r#"{"ok":true,"via":"usb","canvasActive":false}"#.to_string(), "release usb".to_string()),
+                    Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e}).to_string(), e),
+                }
+            } else if is_safe_vfd_host(&wifi_host) {
+                match forward_wifi_form(&wifi_host, "/api/canvas/release", "").await {
+                    Ok((st, txt)) => (st, "OK", txt, "release wifi".to_string()),
+                    Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e}).to_string(), e),
+                }
+            } else {
+                (503, "Service Unavailable", r#"{"ok":false,"err":"disconnected"}"#.to_string(), "disconnected".to_string())
+            }
+        }
+        ("GET", "/v1/input/events") => {
+            let since: u32 = raw_query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("since="))
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            if t_mode == "usb" {
+                match usb.get_input_events(since).await {
+                    Ok(txt) => (200, "OK", txt, format!("since={since} usb")),
+                    Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e}).to_string(), e),
+                }
+            } else if is_safe_vfd_host(&wifi_host) {
+                match Client::builder().timeout(Duration::from_secs(2)).build() {
+                    Ok(c) => match c.get(format!("http://{wifi_host}/api/input/events?since={since}")).send().await {
+                        Ok(r) if r.status().is_success() => {
+                            let txt = r.text().await.unwrap_or_default();
+                            (200, "OK", txt, format!("since={since} wifi"))
+                        }
+                        Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_input_err"}"#.to_string(), "http err".to_string()),
+                        Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
+                    },
+                    Err(e) => (500, "Internal Server Error", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "client err".to_string()),
+                }
+            } else {
+                (503, "Service Unavailable", r#"{"ok":false,"err":"disconnected"}"#.to_string(), "disconnected".to_string())
+            }
+        }
         _ => (404, "Not Found", r#"{"ok":false,"err":"not_found"}"#.to_string(), "404".to_string()),
     };
 
     if let Ok(mut g) = shared.lock() {
         push_log_locked(&mut g.logs, &method, path, code, &note);
     }
-    write_http_json(&mut stream, code, reason, &resp_body).await;
+    write_http_json_cors(&mut stream, code, reason, &resp_body, allow_origin).await;
     Ok(())
 }
 
@@ -567,8 +777,28 @@ mod tests {
     fn openapi_spec_exposes_all_v1_routes() {
         let spec = build_openapi_spec(41740);
         let paths = spec.get("paths").and_then(|v| v.as_object()).unwrap();
-        for p in ["/v1/health", "/v1/status", "/v1/command", "/v1/notify", "/v1/cards/{slot}", "/v1/buzzer/test"] {
+        for p in [
+            "/v1/health", "/v1/status", "/v1/command", "/v1/notify",
+            "/v1/cards/{slot}", "/v1/buzzer/test",
+            "/v1/canvas/frame", "/v1/canvas/release", "/v1/input/events",
+        ] {
             assert!(paths.contains_key(p), "missing path {p}");
         }
+    }
+
+    #[test]
+    fn pack_pixels_to_gray2_matches_msb_top_planes() {
+        let mut px = vec![0u8; 253 * 63];
+        px[0 * 253 + 0] = 3; // y=0, x=0 -> bit 7 MSB=1 LSB=1
+        px[1 * 253 + 0] = 2; // y=1, x=0 -> bit 6 MSB=1 LSB=0
+        px[2 * 253 + 0] = 1; // y=2, x=0 -> bit 5 MSB=0 LSB=1
+        px[8 * 253 + 5] = 3; // band 1, y=8 -> bit 7
+        let out = pack_pixels_to_gray2(&px).unwrap();
+        assert_eq!(out.len(), 4048);
+        assert_eq!(out[0], 0b1100_0000);         // MSB band 0 col 0
+        assert_eq!(out[2024 + 0], 0b1010_0000);  // LSB band 0 col 0
+        assert_eq!(out[253 + 5], 0x80);          // MSB band 1 col 5
+        assert_eq!(out[2024 + 253 + 5], 0x80);   // LSB band 1 col 5
+        assert!(pack_pixels_to_gray2(&vec![0u8; 10]).is_err());
     }
 }

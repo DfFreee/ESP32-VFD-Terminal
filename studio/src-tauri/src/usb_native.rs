@@ -24,11 +24,15 @@ pub const TYPE_MIRROR_CTRL: u8 = 0x02;
 pub const TYPE_CMD: u8 = 0x03;
 pub const TYPE_GET_STATUS: u8 = 0x04;
 pub const TYPE_SET_KV: u8 = 0x05;
+pub const TYPE_CANVAS_FRAME: u8 = 0x06;
+pub const TYPE_CANVAS_REL: u8 = 0x07;
+pub const TYPE_GET_INPUT: u8 = 0x08;
 
 pub const TYPE_VM_FRAME: u8 = 0x10;
 pub const TYPE_PONG: u8 = 0x11;
 pub const TYPE_STATUS_JSON: u8 = 0x12;
 pub const TYPE_ACK: u8 = 0x13;
+pub const TYPE_INPUT_JSON: u8 = 0x14;
 
 /// CRC-8/MAXIM (poly 0x8C reflected, init 0x00) — matches firmware UsbBridge::crc8Maxim.
 pub fn crc8_maxim(data: &[u8], init: u8) -> u8 {
@@ -221,6 +225,7 @@ struct PendingWaiters {
     pong: VecDeque<oneshot::Sender<String>>,
     status: VecDeque<oneshot::Sender<String>>,
     ack: VecDeque<oneshot::Sender<String>>,
+    input: VecDeque<oneshot::Sender<String>>,
 }
 
 struct SessionHandle {
@@ -346,6 +351,7 @@ impl UsbManager {
             pong: VecDeque::new(),
             status: VecDeque::new(),
             ack: VecDeque::new(),
+            input: VecDeque::new(),
         }));
 
         // Register pong waiter before sending initial PING
@@ -432,6 +438,14 @@ impl UsbManager {
                                                 let _ = app_bg.emit("vfd://status", &json_str);
                                                 if let Ok(mut w) = waiters_bg.lock() {
                                                     if let Some(tx) = w.status.pop_front() {
+                                                        let _ = tx.send(json_str);
+                                                    }
+                                                }
+                                            }
+                                            TYPE_INPUT_JSON => {
+                                                let json_str = String::from_utf8_lossy(&payload).to_string();
+                                                if let Ok(mut w) = waiters_bg.lock() {
+                                                    if let Some(tx) = w.input.pop_front() {
                                                         let _ = tx.send(json_str);
                                                     }
                                                 }
@@ -610,6 +624,56 @@ impl UsbManager {
             Ok(Ok(ack)) => Ok(ack),
             Ok(Err(_)) => Err("USB ACK 通道已关闭".to_string()),
             Err(_) => Err("USB SET_KV 应答超时 (2s)".to_string()),
+        }
+    }
+
+    pub fn send_canvas_frame(&self, payload: &[u8]) -> Result<(), String> {
+        if payload.len() != 4048 && payload.len() != 2024 {
+            return Err("canvas frame must be 4048B or 2024B".to_string());
+        }
+        let guard = self.session.lock().map_err(|_| "USB 会话锁异常".to_string())?;
+        let Some(ref h) = *guard else {
+            return Err("USB 未连接".to_string());
+        };
+        if !h.bridge_ready.load(Ordering::Relaxed) {
+            return Err("UsbBridge 尚未就绪".to_string());
+        }
+        Self::write_packet(&h.writer, TYPE_CANVAS_FRAME, payload)
+    }
+
+    pub fn release_canvas(&self) -> Result<(), String> {
+        let guard = self.session.lock().map_err(|_| "USB 会话锁异常".to_string())?;
+        let Some(ref h) = *guard else {
+            return Err("USB 未连接".to_string());
+        };
+        if !h.bridge_ready.load(Ordering::Relaxed) {
+            return Err("UsbBridge 尚未就绪".to_string());
+        }
+        Self::write_packet(&h.writer, TYPE_CANVAS_REL, &[])
+    }
+
+    pub async fn get_input_events(&self, since_seq: u32) -> Result<String, String> {
+        let (writer, rx) = {
+            let guard = self.session.lock().map_err(|_| "USB 会话锁异常".to_string())?;
+            let Some(ref h) = *guard else {
+                return Err("USB 未连接".to_string());
+            };
+            if !h.bridge_ready.load(Ordering::Relaxed) {
+                return Err("UsbBridge 尚未就绪".to_string());
+            }
+            let (tx, rx) = oneshot::channel();
+            h.waiters
+                .lock()
+                .map_err(|_| "USB 等待队列异常".to_string())?
+                .input
+                .push_back(tx);
+            (h.writer.clone(), rx)
+        };
+        Self::write_packet(&writer, TYPE_GET_INPUT, &since_seq.to_le_bytes())?;
+        match tokio::time::timeout(Duration::from_secs(2), rx).await {
+            Ok(Ok(json_str)) => Ok(json_str),
+            Ok(Err(_)) => Err("USB 输入通道已关闭".to_string()),
+            Err(_) => Err("USB 输入轮询超时 (2s)".to_string()),
         }
     }
 }

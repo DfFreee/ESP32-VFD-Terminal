@@ -37,23 +37,28 @@ public:
     static constexpr uint8_t SYNC_0 = 0xAAu;
     static constexpr uint8_t SYNC_1 = 0x55u;
     static constexpr size_t FB_SIZE = BoardPins::VFD_FB_BYTES; // 2024
+    static constexpr size_t FB2_SIZE = FB_SIZE * 2u;           // 4048 (FW-36: 2-bit gray)
     static constexpr size_t VM_HDR_SIZE = 8u;
-    static constexpr size_t MAX_RX_PAYLOAD = 512u;
-    static constexpr size_t MAX_TX_FRAME = 6u + 5120u; // status JSON worst-case
+    static constexpr size_t MAX_RX_PAYLOAD = 4052u; // #V12-A: supports 4048B 2-bit external canvas push
+    static constexpr size_t MAX_TX_FRAME = 6u + 5120u; // status JSON worst-case & 2-bit full frame (4062B)
     static constexpr uint32_t SESSION_TIMEOUT_MS = 6000UL;
     static constexpr size_t HWCDC_TX_RING_BYTES = 8192u;
     static constexpr uint32_t HWCDC_TX_TIMEOUT_MS = 2UL;
 
-    static constexpr uint8_t TYPE_PING        = 0x01u;
-    static constexpr uint8_t TYPE_MIRROR_CTRL = 0x02u;
-    static constexpr uint8_t TYPE_CMD         = 0x03u;
-    static constexpr uint8_t TYPE_GET_STATUS  = 0x04u;
-    static constexpr uint8_t TYPE_SET_KV      = 0x05u;
+    static constexpr uint8_t TYPE_PING          = 0x01u;
+    static constexpr uint8_t TYPE_MIRROR_CTRL   = 0x02u;
+    static constexpr uint8_t TYPE_CMD           = 0x03u;
+    static constexpr uint8_t TYPE_GET_STATUS    = 0x04u;
+    static constexpr uint8_t TYPE_SET_KV        = 0x05u;
+    static constexpr uint8_t TYPE_CANVAS_FRAME  = 0x06u; // #V12-A: 4048B 2-bit or 2024B 1-bit
+    static constexpr uint8_t TYPE_CANVAS_REL    = 0x07u; // #V12-A: release external canvas
+    static constexpr uint8_t TYPE_GET_INPUT     = 0x08u; // #V12-A: payload u32 LE sinceSeq
 
-    static constexpr uint8_t TYPE_VM_FRAME    = 0x10u;
-    static constexpr uint8_t TYPE_PONG        = 0x11u;
-    static constexpr uint8_t TYPE_STATUS_JSON = 0x12u;
-    static constexpr uint8_t TYPE_ACK         = 0x13u;
+    static constexpr uint8_t TYPE_VM_FRAME      = 0x10u;
+    static constexpr uint8_t TYPE_PONG          = 0x11u;
+    static constexpr uint8_t TYPE_STATUS_JSON   = 0x12u;
+    static constexpr uint8_t TYPE_ACK           = 0x13u;
+    static constexpr uint8_t TYPE_INPUT_JSON    = 0x14u; // #V12-A: unread wheel/SW2 events JSON
 
     typedef void (*CmdCallback)(const char* cmd, void* ctx);
     typedef size_t (*StatusCallback)(char* dst, size_t cap, void* ctx);
@@ -90,20 +95,21 @@ private:
     uint32_t lastHostRxMs_ = 0;
 
     bool hasPrev_ = false;
+    bool prevGray2_ = false;
     uint32_t lastSentSeq_ = 0xFFFFFFFFUL;
     uint32_t lastFrameTxMs_ = 0;
 
-    uint8_t prev_[FB_SIZE]{};
-    uint8_t curFrame_[FB_SIZE]{};
-    uint8_t encTmp_[FB_SIZE]{};
-    uint8_t vmTxTmp_[VM_HDR_SIZE + FB_SIZE]{};
+    uint8_t prev_[FB2_SIZE]{};
+    uint8_t curFrame_[FB2_SIZE]{};
+    uint8_t encTmp_[FB2_SIZE]{};
+    uint8_t vmTxTmp_[VM_HDR_SIZE + FB2_SIZE]{};
     uint8_t txBuf_[MAX_TX_FRAME]{};
 
     RxStage rxStage_ = RxStage::IDLE;
     uint8_t rxType_ = 0;
     uint16_t rxLen_ = 0;
     uint16_t rxPos_ = 0;
-    uint8_t rxPayload_[MAX_RX_PAYLOAD]{};
+    uint8_t* rxPayload_ = nullptr; // #V12-A: PSRAM-allocated 4052B (zero static SRAM growth!)
 
     uint32_t totalFramesSent_ = 0;
     uint32_t totalFramesDropped_ = 0;

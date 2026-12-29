@@ -28,7 +28,11 @@ static void onSntpTimeSync(struct timeval* tv) {
 #include "net/web_ui.h"
 #include "net/web_ui_gz.h"
 #include "apps/app_inbox.h"
+#include "apps/app_clock.h"
+#include "net/ext_canvas.h"
+#include "net/plugin_slot.h"
 #include "drivers/custom_card_store.h"
+#include <mbedtls/base64.h>
 
 // FW-25: zero-allocation JSON string escaper directly into a fixed char buffer
 static void appendJsonEscaped(char* dst, size_t cap, size_t& pos, const char* s) {
@@ -183,7 +187,23 @@ void WebPortal::begin(const PortalCallbacks& cbs) {
 }
 
 void WebPortal::handleWsCommand(const char* cmd) {
-    if (!cmd || cmd[0] == '\0' || cmd[1] != ':') return;
+    if (!cmd || cmd[0] == '\0') return;
+    if (strncmp(cmd, "WXDEMO:", 7) == 0) {
+        noteHttpActivity();
+        if (cbs_.setWxDemo) cbs_.setWxDemo(cmd + 7);
+        return;
+    }
+    if (strcmp(cmd, "FX:COLDSTART") == 0) {
+        noteHttpActivity();
+        if (cbs_.playColdStart) cbs_.playColdStart();
+        return;
+    }
+    if (strcmp(cmd, "FX:EMP") == 0) {
+        noteHttpActivity();
+        if (cbs_.triggerEmp) cbs_.triggerEmp();
+        return;
+    }
+    if (cmd[1] != ':') return;
     noteHttpActivity();
     const char kind = cmd[0];
     const char* arg = cmd + 2;
@@ -217,6 +237,10 @@ void WebPortal::handleWsCommand(const char* cmd) {
         const uint8_t l = (atoi(arg) != 0) ? 1 : 0;
         if (cbs_.setLanguage) cbs_.setLanguage(l);
         else { cfg_.language = l; if (cbs_.saveSettings) cbs_.saveSettings(); }
+    } else if (kind == 'G') {
+        // FW-35: hot-toggle 1-BIT 60FPS (0) / 4-GRAY 75Hz BAM (1)
+        cfg_.grayMode = (atoi(arg) != 0) ? 1 : 0;
+        if (cbs_.saveSettings) cbs_.saveSettings();
     }
 }
 
@@ -293,9 +317,198 @@ void WebPortal::registerRoutes() {
     server_.on("/api/time", HTTP_POST, [this]() { noteHttpActivity(); handleTime(); });
     server_.on("/api/weather", HTTP_POST, [this]() { noteHttpActivity(); handleWeather(); });
     server_.on("/api/wxsearch", HTTP_POST, [this]() { noteHttpActivity(); handleWxSearch(); });
+    server_.on("/api/wxdemo", HTTP_GET, [this]() { noteHttpActivity(); handleWxDemo(); });
+    server_.on("/api/wxdemo", HTTP_POST, [this]() { noteHttpActivity(); handleWxDemo(); });
+    server_.on("/api/fx", HTTP_GET, [this]() {
+        noteHttpActivity();
+        String c = server_.hasArg("cmd") ? server_.arg("cmd") : "";
+        c.toLowerCase();
+        if (c == "coldstart" && cbs_.playColdStart) { cbs_.playColdStart(); server_.send(200, "application/json", "{\"ok\":true,\"fx\":\"coldstart\"}"); return; }
+        if (c == "emp" && cbs_.triggerEmp) { cbs_.triggerEmp(); server_.send(200, "application/json", "{\"ok\":true,\"fx\":\"emp\"}"); return; }
+        server_.send(400, "application/json", "{\"ok\":false,\"err\":\"cmd must be coldstart or emp\"}");
+    });
+    server_.on("/api/fx", HTTP_POST, [this]() {
+        noteHttpActivity();
+        String c = server_.hasArg("cmd") ? server_.arg("cmd") : "";
+        c.toLowerCase();
+        if (c == "coldstart" && cbs_.playColdStart) { cbs_.playColdStart(); server_.send(200, "application/json", "{\"ok\":true,\"fx\":\"coldstart\"}"); return; }
+        if (c == "emp" && cbs_.triggerEmp) { cbs_.triggerEmp(); server_.send(200, "application/json", "{\"ok\":true,\"fx\":\"emp\"}"); return; }
+        server_.send(400, "application/json", "{\"ok\":false,\"err\":\"cmd must be coldstart or emp\"}");
+    });
     // FW-10: Bilibili follower native direct config + manual refresh
     server_.on("/api/bili", HTTP_POST, [this]() { noteHttpActivity(); handleBili(); });
     server_.on("/api/bili/refresh", HTTP_POST, [this]() { noteHttpActivity(); handleBiliRefresh(); });
+    // #FW-45: live geostationary satellite cloud map receiver (8,192 B PSRAM, zero Flash writes!)
+    server_.on("/api/earth/clouds", HTTP_POST, [this]() {
+        noteHttpActivity();
+        const uint32_t nowMs = millis();
+        constexpr size_t EXPECTED = 8192u;
+        const String& raw = server_.arg("plain");
+        const uint8_t* ptr = nullptr;
+        size_t len = raw.length();
+        static uint8_t* sDecBuf = nullptr;
+        if (len == EXPECTED) {
+            ptr = reinterpret_cast<const uint8_t*>(raw.c_str());
+        } else {
+            String b64 = server_.hasArg("data") ? server_.arg("data") : raw;
+            b64.trim();
+            if (b64.length() >= 10900 && b64.length() <= 11200) {
+                if (!sDecBuf) {
+                    sDecBuf = static_cast<uint8_t*>(heap_caps_malloc(EXPECTED + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                    if (!sDecBuf) sDecBuf = static_cast<uint8_t*>(malloc(EXPECTED + 16));
+                }
+                if (sDecBuf) {
+                    size_t outLen = 0;
+                    const int rc = mbedtls_base64_decode(
+                        sDecBuf, EXPECTED + 16, &outLen,
+                        reinterpret_cast<const unsigned char*>(b64.c_str()), b64.length());
+                    if (rc == 0 && outLen == EXPECTED) {
+                        ptr = sDecBuf;
+                        len = outLen;
+                    }
+                }
+            }
+        }
+        if (ptr && len == EXPECTED && AppClock::setLiveEarthClouds(ptr, EXPECTED, nowMs)) {
+            server_.send(200, "application/json", "{\"ok\":true,\"bytes\":8192,\"liveCloudsOk\":true}");
+            return;
+        }
+        server_.send(400, "application/json", "{\"ok\":false,\"err\":\"expect 8192B raw or base64 256x128 2-bit\"}");
+    });
+    // #V12-A: External 2-bit 4-level canvas push / release + hardware input event queue
+    server_.on("/api/canvas/frame", HTTP_POST, [this]() {
+        noteHttpActivity();
+        const uint32_t nowMs = millis();
+        const String& raw = server_.arg("plain");
+        const size_t rawLen = raw.length();
+        if (rawLen == ExtCanvasManager::GRAY2_BYTES) {
+            if (extCanvas().pushFrameGray2(reinterpret_cast<const uint8_t*>(raw.c_str()), rawLen, nowMs)) {
+                server_.send(200, "application/json", "{\"ok\":true,\"mode\":\"gray2\",\"bytes\":4048}");
+                return;
+            }
+        } else if (rawLen == ExtCanvasManager::PLANE_BYTES) {
+            if (extCanvas().pushFrameMono1(reinterpret_cast<const uint8_t*>(raw.c_str()), rawLen, nowMs)) {
+                server_.send(200, "application/json", "{\"ok\":true,\"mode\":\"mono1\",\"bytes\":2024}");
+                return;
+            }
+        } else if (rawLen > 16) {
+            // Support JSON {"format":"gray2_b64","data":"..."} or raw base64 string
+            String b64;
+            int dpos = raw.indexOf("\"data\"");
+            if (dpos >= 0) {
+                int colon = raw.indexOf(':', dpos);
+                int q1 = (colon >= 0) ? raw.indexOf('"', colon + 1) : -1;
+                int q2 = (q1 >= 0) ? raw.indexOf('"', q1 + 1) : -1;
+                if (q1 >= 0 && q2 > q1) b64 = raw.substring(q1 + 1, q2);
+            } else {
+                b64 = raw;
+            }
+            b64.trim();
+            if (b64.length() >= 5390 && b64.length() <= 5500) {
+                static uint8_t* sCvsDec = nullptr;
+                if (!sCvsDec) {
+                    sCvsDec = static_cast<uint8_t*>(heap_caps_malloc(ExtCanvasManager::GRAY2_BYTES + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                    if (!sCvsDec) sCvsDec = static_cast<uint8_t*>(malloc(ExtCanvasManager::GRAY2_BYTES + 16));
+                }
+                if (sCvsDec) {
+                    size_t outLen = 0;
+                    const int rc = mbedtls_base64_decode(
+                        sCvsDec, ExtCanvasManager::GRAY2_BYTES + 16, &outLen,
+                        reinterpret_cast<const unsigned char*>(b64.c_str()), b64.length());
+                    if (rc == 0 && outLen == ExtCanvasManager::GRAY2_BYTES &&
+                        extCanvas().pushFrameGray2(sCvsDec, outLen, nowMs)) {
+                        server_.send(200, "application/json", "{\"ok\":true,\"mode\":\"gray2_b64\",\"bytes\":4048}");
+                        return;
+                    }
+                }
+            }
+        }
+        server_.send(400, "application/json", "{\"ok\":false,\"err\":\"expect 4048B gray2, 2024B mono1, or gray2_b64 JSON\"}");
+    });
+    server_.on("/api/canvas/release", HTTP_POST, [this]() {
+        noteHttpActivity();
+        extCanvas().release();
+        server_.send(200, "application/json", "{\"ok\":true,\"canvasActive\":false}");
+    });
+    server_.on("/api/input/events", HTTP_GET, [this]() {
+        noteHttpActivity();
+        const uint32_t sinceSeq = server_.hasArg("since")
+            ? static_cast<uint32_t>(strtoul(server_.arg("since").c_str(), nullptr, 10))
+            : 0UL;
+        static char evBuf[1024];
+        extCanvas().formatEventsJson(sinceSeq, millis(), evBuf, sizeof(evBuf));
+        server_.send(200, "application/json", evBuf);
+    });
+    // #V12-B: ota_1 (4MB) offline standalone plugin slot APIs
+    server_.on("/api/plugin-slot", HTTP_GET, [this]() {
+        noteHttpActivity();
+        static char psBuf[256];
+        pluginSlot().formatJson(psBuf, sizeof(psBuf));
+        server_.send(200, "application/json", psBuf);
+    });
+    server_.on("/api/plugin-slot/launch", HTTP_POST, [this]() {
+        noteHttpActivity();
+        PluginSlotManager::SlotInfo info{};
+        if (!pluginSlot().prepareLaunch(&info)) {
+            server_.send(400, "application/json", "{\"ok\":false,\"err\":\"slot_empty_or_invalid\"}");
+            return;
+        }
+        char resp[128];
+        snprintf(resp, sizeof(resp), "{\"ok\":true,\"launching\":true,\"name\":\"%s\"}", info.name);
+        server_.send(200, "application/json", resp);
+        uint32_t atMs = millis() + 300UL;
+        if (atMs == 0) atMs = 1UL;
+        pendingRebootAtMs_ = atMs;
+    });
+    server_.on("/api/plugin-slot/erase", HTTP_POST, [this]() {
+        noteHttpActivity();
+        const bool ok = pluginSlot().eraseSlot();
+        server_.send(ok ? 200 : 500, "application/json",
+                     ok ? "{\"ok\":true,\"installed\":false}" : "{\"ok\":false,\"err\":\"erase_failed\"}");
+    });
+    server_.on(
+        "/api/plugin-slot/upload",
+        HTTP_POST,
+        [this]() {
+            noteHttpActivity();
+            const bool touched = pluginSlot().uploadTouched();
+            const bool ok = pluginSlot().uploadOk();
+            const size_t bytes = pluginSlot().uploadBytes();
+            const char* err = pluginSlot().uploadErr();
+            if (!touched) {
+                pluginSlot().resetUploadStatus();
+                server_.send(400, "application/json", "{\"ok\":false,\"error\":\"no_file\"}");
+                return;
+            }
+            if (ok) {
+                static char psBuf[320];
+                const PluginSlotManager::SlotInfo info = pluginSlot().inspect();
+                snprintf(psBuf, sizeof(psBuf),
+                         "{\"ok\":true,\"bytes\":%lu,\"installed\":%s,\"name\":\"%s\",\"version\":\"%s\"}",
+                         static_cast<unsigned long>(bytes),
+                         info.installed ? "true" : "false",
+                         info.name, info.version);
+                pluginSlot().resetUploadStatus();
+                server_.send(200, "application/json", psBuf);
+            } else {
+                char errBuf[128];
+                snprintf(errBuf, sizeof(errBuf), "{\"ok\":false,\"err\":\"%s\"}", (err && err[0]) ? err : "upload_failed");
+                pluginSlot().resetUploadStatus();
+                server_.send(400, "application/json", errBuf);
+            }
+        },
+        [this]() {
+            HTTPUpload& up = server_.upload();
+            if (up.status == UPLOAD_FILE_START) {
+                pluginSlot().beginUpload();
+            } else if (up.status == UPLOAD_FILE_WRITE) {
+                pluginSlot().writeChunk(up.buf, up.currentSize);
+            } else if (up.status == UPLOAD_FILE_END) {
+                pluginSlot().finishUpload();
+            } else if (up.status == UPLOAD_FILE_ABORTED) {
+                pluginSlot().abortUpload();
+            }
+        });
     server_.on("/api/pomo", HTTP_POST, [this]() { noteHttpActivity(); handlePomo(); });
     server_.on("/api/settings", HTTP_POST, [this]() { noteHttpActivity(); handleSettings(); });
     server_.on("/api/wifi", HTTP_POST, [this]() { noteHttpActivity(); handleWifi(); });
@@ -573,6 +786,29 @@ void WebPortal::handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap) {
             } else if (strcmp(key, "summaryLayout") == 0) {
                 cfg_.summaryLayout = static_cast<uint8_t>(constrain(atoi(val), 0, 2));
                 applied++;
+            } else if (strcmp(key, "grayMode") == 0) {
+                cfg_.grayMode = (atoi(val) != 0) ? 1 : 0;
+                applied++;
+            } else if (strcmp(key, "bootSfxEn") == 0) {
+                cfg_.bootSfxEn = (atoi(val) != 0);
+                applied++;
+            } else if (strcmp(key, "ballastAgingEn") == 0) {
+                cfg_.ballastAgingEn = (atoi(val) != 0);
+                applied++;
+            } else if (strcmp(key, "ballastAgingFreq") == 0) {
+                cfg_.ballastAgingFreq = static_cast<uint8_t>(constrain(atoi(val), 0, 3));
+                applied++;
+            } else if (strcmp(key, "wakeAnimMode") == 0) {
+                cfg_.wakeAnimMode = (atoi(val) != 0) ? 1 : 0;
+                applied++;
+            } else if (strcmp(key, "tzMin") == 0) {
+                const int tzMin = constrain(atoi(val), -720, 840);
+                const int32_t tzSec = static_cast<int32_t>(tzMin) * 60;
+                if (tzSec != cfg_.tzOffsetSec) {
+                    cfg_.tzOffsetSec = tzSec;
+                    if (cbs_.applyTimezone) cbs_.applyTimezone();
+                    applied++;
+                }
             } else if (strcmp(key, "summaryOrder") == 0) {
                 uint8_t parsed[4]{};
                 int cnt = 0;
@@ -744,11 +980,14 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
     appFmt(",\"qwKeySet\":%s,\"qwKeyMask\":", bStr(qwKLen > 0));
     appStr(qwMask);
     appFmt(",\"wxOk\":%s,\"wxTemp\":%.1f,\"wxHum\":%u,\"wxCode\":%u,\"wxDay\":%s,\"wxWind\":%.1f,"
-           "\"wxCache\":%s,\"wxDemo\":%u,\"hasWxMm\":%s,\"wxMin\":%.1f,\"wxMax\":%.1f,\"dailyWx\":[",
+           "\"wxCache\":%s,\"wxDemo\":%u,\"wxDemoKey\":",
            bStr(snap_.weatherOk), safeJsonFloat(snap_.weatherTempC), static_cast<unsigned>(snap_.weatherHum),
            static_cast<unsigned>(snap_.weatherCode), bStr(snap_.weatherIsDay),
            safeJsonFloat(snap_.weatherWindKmh), bStr(snap_.weatherFromCache),
-           static_cast<unsigned>(cfg_.weatherDemo), bStr(snap_.hasWeatherMinMax),
+           static_cast<unsigned>(cfg_.weatherDemo));
+    appStr(cbs_.getWxDemoKey ? cbs_.getWxDemoKey() : "off");
+    appFmt(",\"hasWxMm\":%s,\"wxMin\":%.1f,\"wxMax\":%.1f,\"dailyWx\":[",
+           bStr(snap_.hasWeatherMinMax),
            safeJsonFloat(snap_.weatherTempMinC), safeJsonFloat(snap_.weatherTempMaxC));
     for (uint8_t i = 0; i < snap_.dailyWxCount && i < 7; ++i) {
         appFmt("%s[%u,%d,%d,%u]", i ? "," : "",
@@ -775,12 +1014,19 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
     for (int i = 0; i < MAIN_APP_COUNT; ++i) {
         appFmt("%s%u", i ? "," : "", static_cast<unsigned>(cfg_.pageOrder[i]));
     }
-    appFmt("],\"summaryLayout\":%u,\"summaryOrder\":[%u,%u,%u,%u],\"cards\":[",
+    appFmt("],\"summaryLayout\":%u,\"summaryOrder\":[%u,%u,%u,%u],\"grayMode\":%u,\"bamHz\":%.1f,"
+           "\"bootSfxEn\":%s,\"ballastAgingEn\":%s,\"ballastAgingFreq\":%u,\"wakeAnimMode\":%u,\"cards\":[",
            static_cast<unsigned>(cfg_.summaryLayout),
            static_cast<unsigned>(cfg_.summaryOrder[0]),
            static_cast<unsigned>(cfg_.summaryOrder[1]),
            static_cast<unsigned>(cfg_.summaryOrder[2]),
-           static_cast<unsigned>(cfg_.summaryOrder[3]));
+           static_cast<unsigned>(cfg_.summaryOrder[3]),
+           static_cast<unsigned>(cfg_.grayMode),
+           static_cast<double>(snap_.vfdBamHz),
+           bStr(cfg_.bootSfxEn),
+           bStr(cfg_.ballastAgingEn),
+           static_cast<unsigned>(cfg_.ballastAgingFreq),
+           static_cast<unsigned>(cfg_.wakeAnimMode));
     {
         CustomCardStore& cs = customCardStore();
         cs.begin();
@@ -836,8 +1082,16 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
            static_cast<unsigned long>(snap_.sdTotalMB));
     appStr(cfg_.wifiSsid);
     appRaw(",\"ntp\":"); appStr(cfg_.ntpServer);
-    appFmt(",\"tzSec\":%ld,\"otaArmed\":%s,\"bili\":{\"enabled\":%s,\"uid\":",
-           static_cast<long>(cfg_.tzOffsetSec), bStr(otaArmed_), bStr(cfg_.biliEnabled));
+    const PluginSlotManager::SlotInfo pInfo = pluginSlot().inspect();
+    appFmt(",\"tzSec\":%ld,\"liveCloudsOk\":%s,\"liveCloudsAgeSec\":%lu,\"extCanvas\":%s,\"pluginInstalled\":%s,\"pluginName\":",
+           static_cast<long>(cfg_.tzOffsetSec),
+           bStr(AppClock::liveEarthCloudsOk(millis())),
+           static_cast<unsigned long>(AppClock::liveEarthCloudsAgeSec(millis())),
+           bStr(extCanvas().isActiveConst(millis())),
+           bStr(pInfo.installed));
+    appStr(pInfo.installed ? pInfo.name : "");
+    appFmt(",\"otaArmed\":%s,\"bili\":{\"enabled\":%s,\"uid\":",
+           bStr(otaArmed_), bStr(cfg_.biliEnabled));
     appStr(cfg_.biliUid);
     appFmt(",\"intervalMin\":%u,\"slot\":%u,\"ok\":%s,\"follower\":%ld,\"delta\":%ld,\"lastSync\":",
            static_cast<unsigned>(cfg_.biliIntervalMin), static_cast<unsigned>(cfg_.biliCardSlot),
@@ -3199,6 +3453,29 @@ void WebPortal::handleSettings() {
     if (server_.hasArg("summaryLayout")) {
         cfg_.summaryLayout = static_cast<uint8_t>(constrain(server_.arg("summaryLayout").toInt(), 0, 2));
     }
+    if (server_.hasArg("grayMode")) {
+        cfg_.grayMode = (server_.arg("grayMode").toInt() != 0) ? 1 : 0;
+    }
+    if (server_.hasArg("bootSfxEn")) {
+        cfg_.bootSfxEn = (server_.arg("bootSfxEn").toInt() != 0);
+    }
+    if (server_.hasArg("ballastAgingEn")) {
+        cfg_.ballastAgingEn = (server_.arg("ballastAgingEn").toInt() != 0);
+    }
+    if (server_.hasArg("ballastAgingFreq")) {
+        cfg_.ballastAgingFreq = static_cast<uint8_t>(constrain(server_.arg("ballastAgingFreq").toInt(), 0, 3));
+    }
+    if (server_.hasArg("wakeAnimMode")) {
+        cfg_.wakeAnimMode = (server_.arg("wakeAnimMode").toInt() != 0) ? 1 : 0;
+    }
+    if (server_.hasArg("tzMin")) {
+        const int tzMin = constrain(server_.arg("tzMin").toInt(), -720, 840);
+        const int32_t tzSec = static_cast<int32_t>(tzMin) * 60;
+        if (tzSec != cfg_.tzOffsetSec) {
+            cfg_.tzOffsetSec = tzSec;
+            if (cbs_.applyTimezone) cbs_.applyTimezone();
+        }
+    }
     if (server_.hasArg("summaryOrder")) {
         String s = server_.arg("summaryOrder");
         uint8_t parsed[4]{};
@@ -3707,6 +3984,23 @@ void WebPortal::handleInputSw2() {
     if (cbs_.injectSw2) cbs_.injectSw2(code);
     const char* name = (code == 1) ? "double" : ((code == 2) ? "long" : "single");
     server_.send(200, "application/json", String("{\"ok\":true,\"event\":\"") + name + "\"}");
+}
+
+void WebPortal::handleWxDemo() {
+    String mode = server_.hasArg("mode") ? server_.arg("mode") : "";
+    mode.trim();
+    if (mode.length() == 0) {
+        String out = "{\"ok\":true,\"wxDemoKey\":\"";
+        out += (cbs_.getWxDemoKey ? cbs_.getWxDemoKey() : "off");
+        out += "\"}";
+        server_.send(200, "application/json", out);
+        return;
+    }
+    if (cbs_.setWxDemo) cbs_.setWxDemo(mode.c_str());
+    String out = "{\"ok\":true,\"wxDemoKey\":\"";
+    out += (cbs_.getWxDemoKey ? cbs_.getWxDemoKey() : mode.c_str());
+    out += "\"}";
+    server_.send(200, "application/json", out);
 }
 
 void WebPortal::handleBuzzerTest() {
@@ -4251,7 +4545,8 @@ void WebPortal::updatePowerSave(bool highRateNet, bool displaySleeping, uint32_t
 void WebPortal::loop(uint32_t nowMs, bool highRateNet, bool displaySleeping) {
     if (pendingRebootAtMs_ != 0 && static_cast<int32_t>(nowMs - pendingRebootAtMs_) >= 0) {
         pendingRebootAtMs_ = 0;
-        Serial.println("[WIFI] Saved new credentials -> clean reboot to connect STA!");
+        Serial.println("[SYS] Clean reboot requested -> powering off VFD safely before restart!");
+        vfd_.powerOff();
         if (dnsStarted_) { dns_.stop(); dnsStarted_ = false; }
         WiFi.softAPdisconnect(true);
         delay(80);

@@ -45,6 +45,37 @@ public:
         handlePacket(type, payload, len, nowMs);
     }
 
+    // FW-43: lightweight read-only snapshot for dual-theme 3/3 desk dashboards
+    struct DashSnapshot {
+        bool connected = false;
+        uint8_t cpuPct = 0;
+        uint8_t gpuPct = 0;
+        uint8_t gpuTempC = 0;
+        uint8_t cpuTempC = 0;
+        uint8_t ramPct = 0;
+        uint8_t cpuSpark[32]{};
+        uint8_t gpuSpark[32]{};
+        uint8_t sparkCount = 0;
+    };
+    void getDashSnapshot(uint32_t nowMs, DashSnapshot& out) const {
+        out.connected = isHostConnected(nowMs);
+        out.cpuPct = cpuPct_;
+        out.gpuPct = gpuPct_;
+        out.gpuTempC = gpuTemp_;
+        out.cpuTempC = cpuTemp_;
+        out.ramPct = ramPct_;
+        if (sparkPrimed_) {
+            for (uint8_t i = 0; i < SPARK_N; ++i) {
+                const uint8_t idx = static_cast<uint8_t>((sparkHead_ + i) % SPARK_N);
+                out.cpuSpark[i] = cpuSpark_[idx];
+                out.gpuSpark[i] = gpuSpark_[idx];
+            }
+            out.sparkCount = SPARK_N;
+        } else {
+            out.sparkCount = 0;
+        }
+    }
+
 private:
     static constexpr int SCOPE_W = 76;
 

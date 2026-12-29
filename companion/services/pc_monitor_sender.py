@@ -796,7 +796,7 @@ def _companion_vfd_ip():
                 shutil.copyfile(example, cfg)
             else:
                 with open(cfg, "w", encoding="utf-8") as f:
-                    json.dump({"vfd_ip": "192.168.137.237"}, f)
+                    json.dump({"vfd_ip": "vfd.local"}, f)
         except Exception:
             pass
     try:
@@ -807,7 +807,7 @@ def _companion_vfd_ip():
             return ip
     except Exception:
         pass
-    return "192.168.137.237"
+    return "vfd.local"
 
 
 def main():

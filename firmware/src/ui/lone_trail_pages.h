@@ -11,7 +11,9 @@ namespace LoneTrailPages {
 //  negative values fall back to the static target row).
     void renderAstraMenu(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,
     uint8_t curIdx, uint8_t scrollTop, bool labOpen,
-    float selY = -1.0f, float selW = 169.0f, float barY = -1.0f, uint32_t nowMs = 0);
+    float selY = -1.0f, float selW = 169.0f, float barY = -1.0f, uint32_t nowMs = 0,
+    bool editBri = false, bool editBuz = false,
+    uint8_t labCount = 4, const char* pluginLabel = nullptr);
 
 // Authentic Rhine Lab infinity launch emblem frame (LT3-13)
 void renderLaunchFrame(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,

@@ -1,0 +1,37 @@
+# Third-Party Data, Textures & Font Notices
+
+This repository includes or references the following third-party assets and datasets. All rights remain with their respective owners.
+
+## Earth Textures & Live Cloud Data
+
+1. **Earth Albedo (`firmware/src/assets/earth_horizon_assets.h` · `kEarthAlbedo2b`)**
+   - Source: NASA Blue Marble Next Generation + Topography + Bathymetry (via Wikimedia Commons)
+   - License: Public Domain
+   - Modifications: Downsampled and quantized to a 256×128 2-bit equirectangular array for embedded VFD rendering.
+
+2. **Earth Night Lights (`firmware/src/assets/earth_horizon_assets.h` · `kEarthNight2b`)**
+   - Source: NASA Black Marble 2016 (via Wikimedia Commons)
+   - License: Public Domain
+   - Modifications: Filtered, downsampled, and quantized to a 256×128 2-bit equirectangular array for embedded VFD rendering.
+
+3. **Static Cloud Layer (`firmware/src/assets/earth_horizon_assets.h` · `kEarthClouds2b`)**
+   - Source: [Solar System Scope — 2K Earth Clouds](https://www.solarsystemscope.com/textures/) (derived from NASA Earth observations)
+   - License: **[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)** (Creative Commons Attribution 4.0 International)
+   - Modifications: Downsampled and quantized to a 256×128 2-bit equirectangular array for offline fallback rendering on the GP1247AI VFD panel.
+
+4. **Live Global Cloud Feed (Optional Online Sync in GP1247AI Studio)**
+   - Sources: NASA GIBS / Worldview (`gibs.earthdata.nasa.gov`) and EUMETSAT public meteorological satellite imagery (Himawari-9, Meteosat, GOES-East, GOES-West).
+   - Note: Fetched on demand by the desktop app directly from public endpoints; not redistributed in this repository.
+
+## Fonts
+
+- **Offline Chinese Bitmap Font (`cn10_gb2312.bin`)**: Fusion Pixel 10×10 — [SIL Open Font License 1.1 (OFL-1.1)](https://scripts.sil.org/OFL).
+- **UI Typefaces**: Montserrat and JetBrains Mono — SIL Open Font License 1.1 (OFL-1.1).
+
+## Open-Source Libraries
+
+Key software dependencies include React, Vite, Tauri, Tailwind CSS, `lucide-react`, `sonner`, `cmdk`, `@dnd-kit`, `@number-flow/react`, `react-dropzone`, `@floating-ui/react`, `flate2`, `reqwest`, `tokio`, `serialport`, and LibreHardwareMonitor (optional Windows hardware sensor reader). Please refer to `studio/package.json` and `studio/src-tauri/Cargo.toml` for exact versions and licenses.
+
+## Fan-Art UI Disclaimer
+
+The built-in high-contrast industrial UI theme is a non-commercial fan tribute. All original trademarks, branding, and artwork belong to their respective rights holders.

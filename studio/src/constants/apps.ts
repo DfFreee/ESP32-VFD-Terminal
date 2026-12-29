@@ -8,7 +8,7 @@ export interface VfdAppMeta {
 
 export const VFD_APPS: VfdAppMeta[] = [
   { id: 0, label: '天气时钟', enLabel: 'CHRONO', group: 'main', short: 'RL-01/02/03' },
-  { id: 2, label: '音频监测', enLabel: 'ACOUSTIC', group: 'main', short: '4 视图' },
+  { id: 2, label: '音频监测', enLabel: 'ACOUSTIC', group: 'main', short: '3 视图' },
   { id: 3, label: '性能监测', enLabel: 'PCMON', group: 'main', short: 'UDP 4210' },
   { id: 5, label: '番茄专注', enLabel: 'FOCUS', group: 'main', short: '5 预设' },
   { id: 6, label: '硬件自检', enLabel: 'DIAGNOSTICS', group: 'main', short: '系统/雷达' },

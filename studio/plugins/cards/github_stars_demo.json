@@ -1,0 +1,23 @@
+{
+  "id": "github_stars_demo",
+  "name": "GitHub 开源仓库星标",
+  "description": "零代码 HTTP JSON 示范插件：抓取 GP1247AI 开源仓库 Star 与 Fork 数。",
+  "type": "http_json",
+  "enabled": false,
+  "slot": 0,
+  "intervalSec": 300,
+  "url": "https://api.github.com/repos/DfFreee/ESP32-VFD-Terminal",
+  "headers": {
+    "Accept": "application/vnd.github+json"
+  },
+  "extract": {
+    "stars": "stargazers_count",
+    "forks": "forks_count"
+  },
+  "template": {
+    "title": "GP1247AI",
+    "badge": "GH",
+    "value": "{{stars}} ★",
+    "sub": "Fork {{forks}}"
+  }
+}

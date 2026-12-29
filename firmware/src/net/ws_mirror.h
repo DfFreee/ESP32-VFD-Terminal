@@ -27,8 +27,11 @@ public:
     static constexpr uint16_t WS_PORT = 81;
     static constexpr int MAX_CLIENTS = 2;
     static constexpr size_t FB_SIZE = BoardPins::VFD_FB_BYTES; // 2024
+    static constexpr size_t FB2_SIZE = FB_SIZE * 2u;           // 4048 (FW-36: [MSB][LSB] 2-bit gray)
+    static constexpr uint8_t VM_FLAG_DIFF  = 0x01u;
+    static constexpr uint8_t VM_FLAG_GRAY2 = 0x10u;            // FW-36: 2-bit true grayscale payload
     static constexpr size_t VM_HDR_SIZE = 8;
-    static constexpr size_t TX_MAX_SIZE = 4 + VM_HDR_SIZE + FB_SIZE; // 2036 B
+    static constexpr size_t TX_MAX_SIZE = 4 + VM_HDR_SIZE + FB2_SIZE; // 4060 B
     static constexpr uint32_t HANDSHAKE_TIMEOUT_MS = 4000UL;
     static constexpr uint16_t HANDSHAKE_MAX_BYTES = 4096u;
     static constexpr uint32_t PING_INTERVAL_MS = 5000UL;
@@ -45,6 +48,9 @@ public:
     // FW-27: zero-heap bidirectional WS text command callback (max 64B payload).
     typedef void (*CmdCallback)(const char* cmd, void* ctx);
     void setCommandCallback(CmdCallback cb, void* ctx = nullptr) { cmdCb_ = cb; cmdCtx_ = ctx; }
+
+    // #V12-A: zero-latency WS binary external canvas push (0xCA + 4048B 2-bit gray frame)
+    void broadcastText(const char* text, uint32_t nowMs);
 
     void begin();
     void loop(const VfdGp1247& vfd, uint32_t nowMs);
@@ -68,7 +74,8 @@ private:
         uint32_t lastRxMs = 0;
         uint32_t lastSentSeq = 0;
         bool hasPrev = false;
-        uint8_t prev[FB_SIZE]{};
+        bool prevGray2 = false;
+        uint8_t prev[FB2_SIZE]{};
         // Non-blocking partial-write buffer (guarantees atomic WS frames)
         uint8_t txBuf[TX_MAX_SIZE]{};
         size_t txLen = 0;
@@ -93,15 +100,15 @@ private:
     void serviceHandshake(ClientSlot& s, uint32_t nowMs);
     void serviceOpenRx(ClientSlot& s, uint32_t nowMs);
     bool flushTx(ClientSlot& s, uint32_t nowMs);
-    bool queueFrame(ClientSlot& s, const uint8_t* frame, uint32_t seq, uint32_t nowMs);
+    bool queueFrame(ClientSlot& s, const uint8_t* frame, bool gray2, uint32_t seq, uint32_t nowMs);
     bool queueControl(ClientSlot& s, uint8_t opcode, const uint8_t* payload, uint8_t len);
     static bool computeAcceptKey(const char* key, char outB64[40]);
 
     WiFiServer server_{WS_PORT};
     bool started_ = false;
     ClientSlot slots_[MAX_CLIENTS]{};
-    uint8_t curFrame_[FB_SIZE]{};
-    uint8_t encTmp_[FB_SIZE]{};
+    uint8_t curFrame_[FB2_SIZE]{};
+    uint8_t encTmp_[FB2_SIZE]{};
 
     uint32_t totalFramesSent_ = 0;
     uint32_t totalDiffFrames_ = 0;

@@ -7,7 +7,7 @@
 // ============================================================================
 // Futaba GP1247AI VFD driver (253x63, SPI2, 180-degree software rotation).
 //
-// FW-02 real hardware implementation, per Futaba_GP1247AI_Specification-v3
+// GP1247AI real hardware implementation, per Futaba GP1247AI datasheet
 // (pp.7-17):
 //   - SPI2 (FSPI) 4 MHz (<= 4.167 MHz), LSBFIRST, SPI_MODE0, software CS (IO10)
 //   - Hardware reset (IO9) + 0xAA software reset (+15 ms) + full init table
@@ -69,15 +69,22 @@ public:
     void sendRawBrightness(uint8_t level1to8);
     void sendRawDisplayGate(bool on);
 
-    // Hardware inversion (0x80,0x01) / reserved 4-level BAM lab switch.
+    // Hardware inversion (0x80,0x01) / reserved 4-level BAM lab switch / FW-35 true 4-level BAM grayscale.
     void setInvert(bool on);
     bool invert() const { return invert_; }
     void setBamLabMode(bool on) { bamLabMode_ = on; }
     bool bamLabMode() const { return bamLabMode_; }
+    void setGrayMode(bool on);
+    bool grayMode() const { return grayMode_; }
+    bool isGrayActive() const { return grayActive_; }
+    float bamHz() const { return bamHz_; }
 
     // Back-buffer in native band layout: fb[band 0..7][x 0..252], MSB = top.
     uint8_t (&framebuffer())[BANDS][WIDTH] { return fb_; }
     const uint8_t (&framebuffer() const)[BANDS][WIDTH] { return fb_; }
+    // FW-35: LSB bitplane (weight 1/3) for true 4-level hardware grayscale via dual-page 0xC0 flipping.
+    uint8_t (&framebufferLsb())[BANDS][WIDTH] { return fbLsb_; }
+    const uint8_t (&framebufferLsb() const)[BANDS][WIDTH] { return fbLsb_; }
     void invalidate() { forceFull_ = true; }
 
     // Writes the full 180-degree rotated frame to the back page, waits for the
@@ -93,6 +100,9 @@ public:
 
     // Thread-safe copy of last committed frame for WebUI live mirror.
     void copyCommittedFrame(uint8_t out[FB_SIZE], uint32_t* seqOut = nullptr) const;
+    // FW-36: thread-safe dual-plane copy (MSB + LSB) for 2-bit true grayscale mirror (VM_FLAG_GRAY2).
+    void copyCommittedPlanes(uint8_t outMsb[FB_SIZE], uint8_t outLsb[FB_SIZE],
+                             uint32_t* seqOut = nullptr, bool* grayOut = nullptr) const;
     uint32_t frameSeq() const { return frameSeq_; }
 
     // Telemetry
@@ -116,20 +126,38 @@ private:
     void sendBytes(const uint8_t* data, size_t len);
     void writeBrightnessNow(uint16_t value);
     void buildFrameTx(uint8_t backPageY);
+    void buildPlaneTx(const uint8_t src[BANDS][WIDTH], uint8_t dst[4 + FB_SIZE], uint8_t pageY);
     void updateIntHz(uint32_t nowMs);
+    static void bamTaskTrampoline(void* arg);
+    void bamTaskLoop();
 
     SPIClass spi_{FSPI};
     SPISettings spiSettings_{SPI_HZ, LSBFIRST, SPI_MODE0};
 
     uint8_t fb_[BANDS][WIDTH]{};
     uint8_t prev_[BANDS][WIDTH]{};
-    uint8_t tx_[4 + FB_SIZE]{};   // 0xF0 header + 2024 B rotated column data
+    uint8_t fbLsb_[BANDS][WIDTH]{};   // FW-35: LSB plane (Bank A Y=0, weight 1/3)
+    uint8_t prevLsb_[BANDS][WIDTH]{};
+    uint8_t tx_[4 + FB_SIZE]{};       // MSB / 1-bit TX buffer (0xF0 + 2024 B)
+    uint8_t txLsb_[4 + FB_SIZE]{};    // LSB TX buffer (0xF0 + 2024 B)
+    uint8_t tmpMsb_[4 + FB_SIZE]{};   // Staging buffer (moved off 8KB loopTask stack)
+    uint8_t tmpLsb_[4 + FB_SIZE]{};
     mutable portMUX_TYPE fbMux_ = portMUX_INITIALIZER_UNLOCKED;
 
     bool forceFull_ = true;
     bool powered_ = false;
     bool invert_ = false;
     bool bamLabMode_ = false;
+    bool grayMode_ = true;
+    volatile bool grayActive_ = false;
+    volatile bool pendingMsb_ = false;
+    volatile bool pendingLsb_ = false;
+    volatile bool bamTaskInSpi_ = false;
+    uint8_t bamSlot_ = 0;             // 0: Bank A (LSB), 1/2: Bank B (MSB)
+    uint32_t bamWindowStartMs_ = 0;
+    uint32_t bamFrames_ = 0;
+    volatile float bamHz_ = 0.0f;
+    TaskHandle_t bamTaskHandle_ = nullptr;
     uint8_t curPageY_ = 0;        // currently displayed GRAM page (0 or 64)
     uint16_t lastSentBri_ = 0xFFFF; // last 0xA0 value written (0..500)
     bool rawGate_ = true;
@@ -165,4 +193,6 @@ private:
     uint32_t intTimeouts_ = 0;
     uint8_t intConsecTimeouts_ = 0;   // FW-03: >=5 -> headless no-panel mode (skip 25ms wait)
     uint32_t intLastEdgeSeen_ = 0;    // last INT edge count observed
+    bool intVerifiedHigh_ = false;    // #FW-41: persist verified >=120Hz INT across sleep/wake
+    float lastVerifiedIntHz_ = 0.0f;
 };

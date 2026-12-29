@@ -40,6 +40,8 @@
 #include "apps/app_lab.h"
 #include "drivers/custom_card_store.h"
 #include "net/web_portal.h"
+#include "net/ext_canvas.h"
+#include "net/plugin_slot.h"
 #include "net/offload_link.h"
 
 // ---- Global Hardware & App Instances ----
@@ -48,7 +50,7 @@ static SensorSnapshot gSnap;
 static Preferences    gPrefs;
 
 static VfdGp1247       gVfd;
-static GfxCanvas       gCanvas(gVfd.framebuffer());
+static GfxCanvas       gCanvas(gVfd.framebuffer(), &gVfd.framebufferLsb());
 static Buzzer          gBuzzer;
 static Sw2Button       gSw2;
 static SensorHub       gSensors;
@@ -131,6 +133,8 @@ static uint32_t gNotifSlideStartMs = 0;
 static int8_t   gNotifSlideDir = 0;             // +1 slide-in from bottom, -1 slide-up exit
 static uint8_t  gNotifSlideBuf[GfxCanvas::BANDS][GfxCanvas::W];
 static uint8_t  gNotifSlideTmp[GfxCanvas::BANDS][GfxCanvas::W];
+static uint8_t  gNotifSlideBufLsb[GfxCanvas::BANDS][GfxCanvas::W];
+static uint8_t  gNotifSlideTmpLsb[GfxCanvas::BANDS][GfxCanvas::W];
 static uint16_t gRadarAppliedMaxCm = 0xFFFF;
 
 // V3.8.27: Zero-heap 8-slot WheelEvent ring queue sampled every >=4ms inside VFD UART waits (0 missed keys!)
@@ -171,11 +175,17 @@ static constexpr uint8_t MITEM_LAB    = 8;
 static constexpr uint8_t MENU_ITEM_COUNT = 9;
 
 // FW-11: electronic ocean removed -> MODULES submenu now has 4 entries
-static constexpr uint8_t LAB_RETRO = 0;
-static constexpr uint8_t LAB_BAM   = 1;
-static constexpr uint8_t LAB_MUSIC = 2;
-static constexpr uint8_t LAB_GAME  = 3;
-static constexpr uint8_t LAB_ITEM_COUNT = 4;
+static constexpr uint8_t LAB_RETRO  = 0;
+static constexpr uint8_t LAB_BAM    = 1;
+static constexpr uint8_t LAB_MUSIC  = 2;
+static constexpr uint8_t LAB_GAME   = 3;
+static constexpr uint8_t LAB_PLUGIN = 4;
+static constexpr uint8_t LAB_BASE_COUNT = 4;
+static constexpr uint8_t LAB_ITEM_COUNT = 5;
+static uint32_t gPendingPluginRestartMs = 0;
+static uint8_t labActiveCount() {
+    return pluginSlot().inspect().installed ? LAB_ITEM_COUNT : LAB_BASE_COUNT;
+}
 static AstraPopInfo gPopInfo;
 static VfdTubeFx    gTubeFx;
 static uint8_t      gLastSagPhase = 0;
@@ -222,13 +232,20 @@ static const char* menuLabel(uint8_t idx) {
 }
 
 static const char* labLabel(uint8_t idx) {
-    static const char* const LABELS_EN[LAB_ITEM_COUNT] = {
+    static const char* const LABELS_EN[LAB_BASE_COUNT] = {
         "RETRO VIDEO", "3D WIREFRAME & BAM", "8-BIT MUSIC BOX", "WIDE MINI GAME"
     };
-    static const char* const LABELS_CN[LAB_ITEM_COUNT] = {
+    static const char* const LABELS_CN[LAB_BASE_COUNT] = {
         "复古视频", "3D 线框 & BAM", "8-bit 音乐盒", "宽屏小游戏"
     };
-    if (idx >= LAB_ITEM_COUNT) return "";
+    if (idx == LAB_PLUGIN) {
+        static char pBuf[48];
+        const PluginSlotManager::SlotInfo info = pluginSlot().inspect();
+        if (gCfg.language == 1) snprintf(pBuf, sizeof(pBuf), "启动插件槽 (%.22s)", info.name[0] ? info.name : "PLUGIN");
+        else                    snprintf(pBuf, sizeof(pBuf), "PLUGIN: %.22s", info.name[0] ? info.name : "APP");
+        return pBuf;
+    }
+    if (idx >= LAB_BASE_COUNT) return "";
     return (gCfg.language == 1) ? LABELS_CN[idx] : LABELS_EN[idx];
 }
 
@@ -279,21 +296,55 @@ static void loadSettings() {
             };
             if (oldVer == SETTINGS_SCHEMA_VERSION && len == sizeof(DeviceSettings)) {
                 migrated = true;
+            } else if (oldVer == 25) {
+                // v25 -> v26 (FW-44): read exact v25 prefix before wakeAnimMode; preserve all v25 settings losslessly.
+                reloadPrefix(offsetof(DeviceSettings, wakeAnimMode));
+                tmp.wakeAnimMode = 0; // default: soft spark wake 320ms
+                tmp.version = SETTINGS_SCHEMA_VERSION;
+                migrated = true;
+                didMigrate = true;
+            } else if (oldVer == 24) {
+                // v24 -> v26 (FW-43/FW-44): read exact v24 prefix before bootSfxEn; preserve all v24 settings losslessly.
+                reloadPrefix(offsetof(DeviceSettings, bootSfxEn));
+                tmp.bootSfxEn = true;
+                tmp.ballastAgingEn = true;
+                tmp.ballastAgingFreq = 1;
+                tmp.wakeAnimMode = 0;
+                tmp.version = SETTINGS_SCHEMA_VERSION;
+                migrated = true;
+                didMigrate = true;
+            } else if (oldVer == 23) {
+                // v23 -> v25 (FW-35/FW-43): read exact v23 prefix before grayMode; preserve all v23 settings losslessly.
+                reloadPrefix(offsetof(DeviceSettings, grayMode));
+                tmp.grayMode = 1;
+                tmp.bootSfxEn = true;
+                tmp.ballastAgingEn = true;
+                tmp.ballastAgingFreq = 1;
+                tmp.version = SETTINGS_SCHEMA_VERSION;
+                migrated = true;
+                didMigrate = true;
             } else if (oldVer == 22) {
-                // v22 -> v23 (FW-31): read exact v22 prefix before summaryLayout; preserve all v22 settings losslessly.
+                // v22 -> v25 (FW-31/FW-35/FW-43): read exact v22 prefix before summaryLayout; preserve all v22 settings losslessly.
                 reloadPrefix(offsetof(DeviceSettings, summaryLayout));
                 tmp.summaryLayout = 0;
                 tmp.summaryOrder[0] = 0; tmp.summaryOrder[1] = 1; tmp.summaryOrder[2] = 2; tmp.summaryOrder[3] = 3;
+                tmp.grayMode = 1;
+                tmp.bootSfxEn = true;
+                tmp.ballastAgingEn = true;
+                tmp.ballastAgingFreq = 1;
                 tmp.version = SETTINGS_SCHEMA_VERSION;
                 migrated = true;
                 didMigrate = true;
             } else if (oldVer == 21) {
-                // v21 -> v23 (FW-24/FW-31): read v21 prefix before summaryLayout, preserve all user settings losslessly
-                // and perform one-shot wheel direction calibration for official PCB1 V2.2 WS-001.
+                // v21 -> v25 (FW-24/FW-31/FW-35/FW-43): preserve all user settings losslessly
                 reloadPrefix(offsetof(DeviceSettings, summaryLayout));
                 tmp.wheelSwapLR = 0;
                 tmp.summaryLayout = 0;
                 tmp.summaryOrder[0] = 0; tmp.summaryOrder[1] = 1; tmp.summaryOrder[2] = 2; tmp.summaryOrder[3] = 3;
+                tmp.grayMode = 1;
+                tmp.bootSfxEn = true;
+                tmp.ballastAgingEn = true;
+                tmp.ballastAgingFreq = 1;
                 tmp.version = SETTINGS_SCHEMA_VERSION;
                 migrated = true;
                 didMigrate = true;
@@ -451,6 +502,7 @@ static void loadSettings() {
     if (gCfg.uiTheme > 1) gCfg.uiTheme = 0;
     if (gCfg.pageAnimMode > 2) gCfg.pageAnimMode = 2;
     if (gCfg.summaryLayout > 2) gCfg.summaryLayout = 0;
+    if (gCfg.grayMode > 1) gCfg.grayMode = 1;
     if (!DeviceSettings::isValidSummaryOrder(gCfg.summaryOrder)) {
         gCfg.summaryOrder[0] = 0; gCfg.summaryOrder[1] = 1;
         gCfg.summaryOrder[2] = 2; gCfg.summaryOrder[3] = 3;
@@ -478,14 +530,11 @@ static void loadSettings() {
         gCfg.videoFile[sizeof(gCfg.videoFile) - 1] = '\0';
     }
     gCfg.offloadHost[sizeof(gCfg.offloadHost) - 1] = '\0';
-    if (gCfg.offloadHost[0] == '\0') {
-        strncpy(gCfg.offloadHost, "urn220e", sizeof(gCfg.offloadHost) - 1);
-    }
-    // FW-10: Bilibili native follower config guards (old NVS blobs get defaults from setDefaults()).
+    // FW-10: Bilibili native follower config guards (keep existing user NVS UID untouched; empty disables polling).
     gCfg.biliUid[sizeof(gCfg.biliUid) - 1] = '\0';
     if (!isValidBiliUidStr(gCfg.biliUid)) {
         memset(gCfg.biliUid, 0, sizeof(gCfg.biliUid));
-        strncpy(gCfg.biliUid, "0", sizeof(gCfg.biliUid) - 1);
+        gCfg.biliEnabled = false;
     }
     if (gCfg.biliIntervalMin < 1 || gCfg.biliIntervalMin > 1440) gCfg.biliIntervalMin = 10;
     if (gCfg.biliCardSlot > 3) gCfg.biliCardSlot = 1;
@@ -497,6 +546,8 @@ static void loadSettings() {
     if (gCfg.tubeFxEnabled > 1)   gCfg.tubeFxEnabled = 1;
     if (gCfg.tubeIgniteStyle > 3) gCfg.tubeIgniteStyle = 2; // FW-12/13: 0=off 1=soft 2=standard 3=sharp (0 freely selectable)
     if (gCfg.tubeSleepStyle > 1)  gCfg.tubeSleepStyle = 1;
+    if (gCfg.ballastAgingFreq > 3) gCfg.ballastAgingFreq = 1;
+    if (gCfg.wakeAnimMode > 1) gCfg.wakeAnimMode = 0;
     if (gCfg.tubeAgedBallast > 2) gCfg.tubeAgedBallast = 1;
     if (gCfg.wheelSwapLR > 1)     gCfg.wheelSwapLR = 0;
     if (gCfg.radarMaxDistCm != 0) {
@@ -588,7 +639,7 @@ static void renderAstraQuickMenu(float dt);
 static void renderAstraQuickMenuStage(float dt);
 static void switchApp(AppId nextId, int8_t dir = 0);
 static void triggerThemeSwitch(uint8_t newTheme, uint32_t nowMs);
-static void renderAppPageTo(uint8_t* dst, AppId id, uint32_t nowMs);
+static void renderAppPageTo(uint8_t* dst, AppId id, uint32_t nowMs, uint8_t* dstLsb = nullptr);
 static void cancelMotionForInput();
 static void closeNotificationCenterHook();
 
@@ -632,21 +683,28 @@ static bool isNotificationCenterActive() {
 }
 static void captureNotifSlideBuf() {
     memcpy(&gNotifSlideBuf[0][0], &gCanvas.raw()[0][0], GfxCanvas::BUF_SIZE);
+    if (gCanvas.rawLsb()) memcpy(&gNotifSlideBufLsb[0][0], &(*gCanvas.rawLsb())[0][0], GfxCanvas::BUF_SIZE);
+    else                  memset(&gNotifSlideBufLsb[0][0], 0, GfxCanvas::BUF_SIZE);
 }
-static void blitFrameShifted(const uint8_t (&src)[GfxCanvas::BANDS][GfxCanvas::W], int dy, bool cover) {
+static void blitFrameShifted(const uint8_t (&src)[GfxCanvas::BANDS][GfxCanvas::W],
+                             const uint8_t (&srcLsb)[GfxCanvas::BANDS][GfxCanvas::W],
+                             int dy, bool cover) {
+    const bool g4 = gCanvas.grayEnabled();
     for (int dstY = 0; dstY < GfxCanvas::H; ++dstY) {
         const int srcY = dstY - dy;
         if (srcY < 0 || srcY >= GfxCanvas::H) continue;
         const int sb = srcY >> 3;
         const uint8_t smask = static_cast<uint8_t>(0x80u >> (srcY & 7));
         for (int x = 0; x < GfxCanvas::W; ++x) {
-            const bool on = (src[sb][x] & smask) != 0;
-            if (cover) gCanvas.setPixel(x, dstY, on);
-            else if (on) gCanvas.setPixel(x, dstY, true);
+            const uint8_t msb = (src[sb][x] & smask) ? 2u : 0u;
+            const uint8_t lsb = (g4 && (srcLsb[sb][x] & smask)) ? 1u : 0u;
+            const uint8_t lv = static_cast<uint8_t>(msb | lsb);
+            if (cover) gCanvas.setPixelGray(x, dstY, lv);
+            else if (lv) gCanvas.setPixelGray(x, dstY, lv);
         }
     }
 }
-// FW-19: 200ms easeOutCubic slide for the SW2 special notification page (zero heap).
+// FW-19 / FW-38A: 200ms easeOutCubic dual-plane 2-bit slide for SW2 notification page (zero heap).
 static void applyNotifSlideOverlay(uint32_t nowMs) {
     if (gNotifSlideStartMs == 0) return;
     const uint32_t el = nowMs - gNotifSlideStartMs;
@@ -660,13 +718,16 @@ static void applyNotifSlideOverlay(uint32_t nowMs) {
     if (gNotifSlideDir > 0) {
         // New INBOX page slides up from below over the old page.
         memcpy(&gNotifSlideTmp[0][0], &gCanvas.raw()[0][0], GfxCanvas::BUF_SIZE);
+        if (gCanvas.rawLsb()) memcpy(&gNotifSlideTmpLsb[0][0], &(*gCanvas.rawLsb())[0][0], GfxCanvas::BUF_SIZE);
+        else                  memset(&gNotifSlideTmpLsb[0][0], 0, GfxCanvas::BUF_SIZE);
         memcpy(&gCanvas.raw()[0][0], &gNotifSlideBuf[0][0], GfxCanvas::BUF_SIZE);
+        if (gCanvas.rawLsb()) memcpy(&(*gCanvas.rawLsb())[0][0], &gNotifSlideBufLsb[0][0], GfxCanvas::BUF_SIZE);
         const int off = static_cast<int>(lroundf((1.0f - ease) * static_cast<float>(GfxCanvas::H)));
-        blitFrameShifted(gNotifSlideTmp, off, true);
+        blitFrameShifted(gNotifSlideTmp, gNotifSlideTmpLsb, off, true);
     } else if (gNotifSlideDir < 0) {
         // Old INBOX page slides up and out, revealing the return page behind it.
         const int off = -static_cast<int>(lroundf(ease * static_cast<float>(GfxCanvas::H)));
-        blitFrameShifted(gNotifSlideBuf, off, true);
+        blitFrameShifted(gNotifSlideBuf, gNotifSlideBufLsb, off, true);
     }
 }
 static void openNotificationCenterHook(uint32_t nowMs) {
@@ -715,6 +776,22 @@ static void handleSw2Event(Sw2Button::Event ev, uint32_t nowMs) {
     if (ev == Sw2Button::Event::NONE) return;
     cancelMotionForInput(); // FW-17B: any SW2 input instantly interrupts boot/theme/page motion
     gRadar.notifyUserActivity(nowMs);
+
+    // #V12-A: EXT_CANVAS mode intercepts SW2 (LONG force-exits safely without sleeping!)
+    if (extCanvas().isActive(nowMs)) {
+        if (ev == Sw2Button::Event::LONG) {
+            extCanvas().release();
+            gVfd.invalidate();
+            showToast(gCfg.language == 1 ? "已退出外部画布" : "CANVAS EXITED", 1000);
+            return;
+        }
+        const char* k = (ev == Sw2Button::Event::DOUBLE) ? "ACTION" : "BACK";
+        const uint32_t seq = extCanvas().pushInput(k, nowMs);
+        char wsMsg[32];
+        snprintf(wsMsg, sizeof(wsMsg), "INPUT:%lu:%s", static_cast<unsigned long>(seq), k);
+        gPortal.broadcastWsText(wsMsg, nowMs);
+        return;
+    }
 
     // SW2 LONG (>=1.5s): the ONLY manual display sleep / wake key (stop buzzer first)
     if (ev == Sw2Button::Event::LONG) {
@@ -873,7 +950,11 @@ static void applyManualBrightnessNow() {
 }
 
 static void syncMenuTargets(bool snapNow) {
-    const uint8_t count = gLabOpen ? LAB_ITEM_COUNT : MENU_ITEM_COUNT;
+    const uint8_t count = gLabOpen ? labActiveCount() : MENU_ITEM_COUNT;
+    if (gLabOpen && gMenuLabIdx >= count) {
+        gMenuLabIdx = count > 0 ? static_cast<uint8_t>(count - 1) : 0;
+        gMenuLabScrollTop = 0;
+    }
     const uint8_t idx = gLabOpen ? gMenuLabIdx : gMenuIdx;
     uint8_t& scrollTop = gLabOpen ? gMenuLabScrollTop : gMenuScrollTop;
     if (idx < scrollTop) scrollTop = idx;
@@ -885,9 +966,10 @@ static void syncMenuTargets(bool snapNow) {
         : static_cast<float>(7 + relRow * 13);
     const char* lbl = gLabOpen ? labLabel(idx) : menuLabel(idx);
     const int labelW = gCanvas.measureTextMix(lbl);
+    const int maxM3eW = gLabOpen ? 175 : 138;
     const float tgtW = (gCfg.uiTheme == 1)
         ? 169.0f
-        : static_cast<float>((labelW + 10 > 138) ? 138 : (labelW + 10));
+        : static_cast<float>((labelW + 10 > maxM3eW) ? maxM3eW : (labelW + 10));
     const float tgtBar = (gCfg.uiTheme == 1)
         ? static_cast<float>(4 + (count > 1 ? (50 * static_cast<int>(idx)) / (count - 1) : 0))
         : 8.0f + (static_cast<float>(idx) / static_cast<float>(count - 1)) * 37.0f;
@@ -915,12 +997,23 @@ static void syncMenuTargets(bool snapNow) {
     }
 }
 
-static void renderAppPageTo(uint8_t* dst, AppId id, uint32_t nowMs) {
+static uint32_t gThemeSaveDueMs = 0; // #FW-37: defer NVS write until 420ms 60FPS curtain finishes
+
+static void renderAppPageTo(uint8_t* dst, AppId id, uint32_t nowMs, uint8_t* dstLsb) {
     if (!dst) return;
     uint8_t (*fb)[GfxCanvas::BANDS][GfxCanvas::W] =
         reinterpret_cast<uint8_t(*)[GfxCanvas::BANDS][GfxCanvas::W]>(dst);
-    GfxCanvas target(*fb);
-    gApps[static_cast<int>(id)]->render(target, gSnap, gCfg, nowMs);
+    if (dstLsb) {
+        uint8_t (*fbL)[GfxCanvas::BANDS][GfxCanvas::W] =
+            reinterpret_cast<uint8_t(*)[GfxCanvas::BANDS][GfxCanvas::W]>(dstLsb);
+        GfxCanvas target(*fb, fbL);
+        target.setGrayEnabled(gCfg.grayMode != 0);
+        gApps[static_cast<int>(id)]->render(target, gSnap, gCfg, nowMs);
+    } else {
+        GfxCanvas target(*fb);
+        target.setGrayEnabled(false);
+        gApps[static_cast<int>(id)]->render(target, gSnap, gCfg, nowMs);
+    }
 }
 
 static void cancelMotionForInput() {
@@ -951,7 +1044,7 @@ static void switchApp(AppId nextId, int8_t dir) {
         if (seamlessFrom || wasPageAnim) {
             if (!seamlessFrom) gTransitions.captureFromCanvas(gCanvas);
         } else {
-            renderAppPageTo(gTransitions.fbFrom_, gActiveAppId, now);
+            renderAppPageTo(gTransitions.fbFrom_, gActiveAppId, now, gTransitions.fbFromLsb_);
         }
     }
     // FW-19: gNotifCenterOpen must stay true while in the special INBOX page; clear only on leaving.
@@ -966,7 +1059,7 @@ static void switchApp(AppId nextId, int8_t dir) {
     gApps[static_cast<int>(gActiveAppId)]->onEnter(gSnap, gCfg);
     gVfd.invalidate();
     if (doAnim) {
-        renderAppPageTo(gTransitions.fbTo_, gActiveAppId, now);
+        renderAppPageTo(gTransitions.fbTo_, gActiveAppId, now, gTransitions.fbToLsb_);
         gTransitions.beginPageSwitch(static_cast<uint8_t>(gActiveAppId), dir, gCfg.pageAnimMode,
                                      gCfg.uiTheme == 1, now, kRhineHooks, seamlessFrom || wasPageAnim);
         gLastRenderMs = 0;
@@ -974,32 +1067,40 @@ static void switchApp(AppId nextId, int8_t dir) {
       showToast(appIdName(gActiveAppId, gCfg.language, gCfg.uiTheme));
 }
 
-// FW-17B unified narrative theme switch entry (Astra menu MITEM_THEME + Phase 3 WebUI shared)
+// FW-17B / FW-37 unified 60FPS dual-plane theme switch (deferred NVS write = zero stall!)
 static void triggerThemeSwitch(uint8_t newTheme, uint32_t nowMs) {
     if (newTheme > 1) newTheme = 0;
     if (newTheme == gCfg.uiTheme) return;
     gTransitions.cancel();
     gSeamlessPageFrom = false;
-    // 1) snapshot old-theme screen
+    // 1) snapshot old-theme dual-plane screen
     if (gMenuOpen) {
         renderAstraQuickMenuStage(0.016f); // M3E/Lone menu into global gCanvas with OLD cfg
         gTransitions.captureFromCanvas(gCanvas);
     } else {
-        renderAppPageTo(gTransitions.fbFrom_, gActiveAppId, nowMs);
+        renderAppPageTo(gTransitions.fbFrom_, gActiveAppId, nowMs, gTransitions.fbFromLsb_);
     }
-    // 2) flip & persist theme
+    // 2) flip theme immediately (persist NVS AFTER 420ms transition so 60FPS never stalls!)
     gCfg.uiTheme = newTheme;
-    saveSettings();
-    // 3) render new-theme screen
+    // #FW-45: clamp M3E dial 3 (4/4 Live Earth) when switching to Rhine/Ark (3 dials: 0..2)
+    if (newTheme == 1 && gCfg.clockStyle > 2) gCfg.clockStyle = 0;
+    gThemeSaveDueMs = nowMs + 600UL;
+    if (gMenuOpen) syncMenuTargets(true); // #FW-38A: re-snap menu capsule Y/W to new theme metrics immediately!
+    // 3) render new-theme dual-plane screen
     if (gMenuOpen) {
         renderAstraQuickMenuStage(0.016f);
         gTransitions.captureToCanvas(gCanvas);
     } else {
-        renderAppPageTo(gTransitions.fbTo_, gActiveAppId, nowMs);
+        renderAppPageTo(gTransitions.fbTo_, gActiveAppId, nowMs, gTransitions.fbToLsb_);
     }
-    // 4) directional story transition
-    if (newTheme == 1) gTransitions.beginThemeToLone(nowMs, kRhineHooks);
-    else gTransitions.beginThemeToM3e(nowMs, kRhineHooks);
+    // 4) 60FPS bidirectional 4-level phosphor scan curtain + MLT-7525 theme chime
+    if (newTheme == 1) {
+        gTransitions.beginThemeToLone(nowMs, kRhineHooks);
+        gBuzzer.playRhineThemeChime();
+    } else {
+        gTransitions.beginThemeToM3e(nowMs, kRhineHooks);
+        gBuzzer.playM3eThemeChime();
+    }
     gVfd.invalidate();
     gLastRenderMs = 0;
 }
@@ -1015,7 +1116,11 @@ static void setDisplayPower(bool on) {
         gBuzzer.stop();                  // FW-03: never leave buzzer sounding while panel sleeps
         gTubeFx.cancelWake(gVfd);
         gLastSagPhase = 0;
-        gTubeFx.playSleepTransition(gVfd, gCfg.tubeSleepStyle, bright500ToStep8(gVfd.brightness()), gCfg.tubeFxEnabled != 0);
+        if (gCanvas.grayEnabled() && gCfg.tubeFxEnabled && gCfg.tubeSleepStyle != 0) {
+            gTubeFx.playGraySleepTransition(gVfd, gCanvas, gCfg.tubeSleepStyle, bright500ToStep8(gVfd.brightness()), true);
+        } else {
+            gTubeFx.playSleepTransition(gVfd, gCfg.tubeSleepStyle, bright500ToStep8(gVfd.brightness()), gCfg.tubeFxEnabled != 0);
+        }
         gVfd.setPower(false);
         gSnap.displaySleeping = true;
         setCpuFrequencyMhz(80);
@@ -1041,6 +1146,8 @@ static void setDisplayPower(bool on) {
             if (((snapNowMs / 500UL) & 1UL) != 0UL) snapNowMs += 500UL;
 
             const bool offloadActive = (gCfg.offloadEnabled && gOffload.isActiveFor(gActiveAppId, snapNowMs));
+            const bool grayNow = (gCfg.grayMode != 0);
+            gCanvas.setGrayEnabled(grayNow);
             if (gMenuOpen) {
                 renderAstraQuickMenu(0.016f);
             } else if (offloadActive) {
@@ -1057,8 +1164,11 @@ static void setDisplayPower(bool on) {
                 zoneCount = gApps[static_cast<int>(gActiveAppId)]->getWakeZones(gSnap, gCfg, zones, MAX_WAKE_ZONES);
             }
 
+            // #FW-44: wakeAnimMode 0 = soft spark wake (320ms default), 1 = crisp neon ignition (680ms)
+            const bool useCrispNeonWake = (gCfg.wakeAnimMode == 1);
             gTubeFx.beginWakeIgnition(gVfd, gCanvas, gCfg.tubeIgniteStyle, gCfg.tubeAgedBallast,
-                                      bright500ToStep8(targetB), zones, zoneCount);
+                                      bright500ToStep8(targetB), zones, zoneCount,
+                                      useCrispNeonWake, useCrispNeonWake ? 680 : 1060);
             gSnap.currentBrightness = gVfd.brightness();
             gLastRenderMs = millis();
         } else {
@@ -1088,17 +1198,27 @@ static void renderAstraQuickMenuStage(float dt) {
     gToggleTheme.step(dt);
 
     if (gCfg.uiTheme == 1) {
-        const uint8_t lc = gLabOpen ? LAB_ITEM_COUNT : MENU_ITEM_COUNT;
+        const uint8_t lc = gLabOpen ? labActiveCount() : MENU_ITEM_COUNT;
+        if (gLabOpen && gMenuLabIdx >= lc) {
+            gMenuLabIdx = lc > 0 ? static_cast<uint8_t>(lc - 1) : 0;
+            gMenuLabScrollTop = 0;
+        }
         const uint8_t li = gLabOpen ? gMenuLabIdx : gMenuIdx;
         const uint8_t ls = gLabOpen ? gMenuLabScrollTop : gMenuScrollTop;
-    LoneTrailPages::renderAstraMenu(gCanvas, gSnap, gCfg, li % lc, ls, gLabOpen,
-        gMenuSelY.val, gMenuSelW.val, gMenuBarY.val, millis());
+        const char* pluginLbl = (gLabOpen && lc >= LAB_ITEM_COUNT) ? labLabel(LAB_PLUGIN) : nullptr;
+        LoneTrailPages::renderAstraMenu(gCanvas, gSnap, gCfg, li % lc, ls, gLabOpen,
+            gMenuSelY.val, gMenuSelW.val, gMenuBarY.val, millis(), gMenuEditBri, gMenuEditBuz,
+            labActiveCount(), pluginLbl);
         return;
     }
 
     gCanvas.clear(false);
 
-    const uint8_t count = gLabOpen ? LAB_ITEM_COUNT : MENU_ITEM_COUNT;
+    const uint8_t count = gLabOpen ? labActiveCount() : MENU_ITEM_COUNT;
+    if (gLabOpen && gMenuLabIdx >= count) {
+        gMenuLabIdx = count > 0 ? static_cast<uint8_t>(count - 1) : 0;
+        gMenuLabScrollTop = 0;
+    }
     const uint8_t curIdx = gLabOpen ? gMenuLabIdx : gMenuIdx;
     const uint8_t scrollTop = gLabOpen ? gMenuLabScrollTop : gMenuScrollTop;
     const bool zh = (gCfg.language == 1);
@@ -1126,7 +1246,7 @@ static void renderAstraQuickMenuStage(float dt) {
         if (idx >= count) break;
         const int ty = 7 + row * 13;
         const char* lbl = gLabOpen ? labLabel(idx) : menuLabel(idx);
-        gCanvas.drawTextMix(62, ty + 1, lbl, true);
+        gCanvas.drawTextMixEllipsis(62, ty + 1, 166, lbl, true);
 
         if (gLabOpen) {
             gCanvas.drawText(236, ty + 2, ">", 1, true);
@@ -1210,13 +1330,20 @@ static void renderAstraQuickMenu(float dt) {
     const int ox = static_cast<int>(lroundf(8.0f * (1.0f - e)));
     if (ox <= 0) return;
     static uint8_t tmp[GfxCanvas::BANDS][GfxCanvas::W];
+    static uint8_t tmpLsb[GfxCanvas::BANDS][GfxCanvas::W];
     memcpy(tmp, &gCanvas.raw()[0][0], GfxCanvas::BUF_SIZE);
+    const bool g4 = gCanvas.grayEnabled() && (gCanvas.rawLsb() != nullptr);
+    if (g4) memcpy(tmpLsb, &(*gCanvas.rawLsb())[0][0], GfxCanvas::BUF_SIZE);
     gCanvas.clear(false);
     for (int y = 0; y < GfxCanvas::H; ++y) {
         for (int x = 0; x < GfxCanvas::W; ++x) {
             const int sx = x - ox;
             if (sx < 0 || sx >= GfxCanvas::W) continue;
-            if ((tmp[y >> 3][sx] & static_cast<uint8_t>(0x80u >> (y & 7))) != 0) gCanvas.setPixel(x, y, true);
+            const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+            const uint8_t msb = (tmp[y >> 3][sx] & mask) ? 2u : 0u;
+            const uint8_t lsb = (g4 && (tmpLsb[y >> 3][sx] & mask)) ? 1u : 0u;
+            const uint8_t lv = static_cast<uint8_t>(msb | lsb);
+            if (lv) gCanvas.setPixelGray(x, y, lv);
         }
     }
 }
@@ -1233,7 +1360,7 @@ static uint8_t getAstraMenuWakeZones(WakeZone* out, uint8_t maxZones) {
             WakeZone z{}; z.x = x; z.y = y; z.w = w; z.h = h; z.startPct = s; z.lockPct = l; z.flags = f;
             out[n++] = z;
         };
-        const uint8_t cntL = gLabOpen ? LAB_ITEM_COUNT : MENU_ITEM_COUNT;
+        const uint8_t cntL = gLabOpen ? labActiveCount() : MENU_ITEM_COUNT;
         const uint8_t idxL = gLabOpen ? gMenuLabIdx : gMenuIdx;
         const uint8_t topL = gLabOpen ? gMenuLabScrollTop : gMenuScrollTop;
         putL(2, 0, 245, 9, 4, 22, WZ_FAST | WZ_NO_JITTER);          // header
@@ -1351,11 +1478,12 @@ static void handleMenuWheel(WheelEvent ev) {
 
     // ---- MODULES / 扩展模块 submenu ----
     if (gLabOpen) {
+        const uint8_t lc = labActiveCount();
         if (ev == WheelEvent::LEFT || ev == WheelEvent::LEFT_LONG) {
-            gMenuLabIdx = static_cast<uint8_t>((gMenuLabIdx + LAB_ITEM_COUNT - 1) % LAB_ITEM_COUNT);
+            gMenuLabIdx = static_cast<uint8_t>((gMenuLabIdx + lc - 1) % lc);
             syncMenuTargets(false);
         } else if (ev == WheelEvent::RIGHT || ev == WheelEvent::RIGHT_LONG) {
-            gMenuLabIdx = static_cast<uint8_t>((gMenuLabIdx + 1) % LAB_ITEM_COUNT);
+            gMenuLabIdx = static_cast<uint8_t>((gMenuLabIdx + 1) % lc);
             syncMenuTargets(false);
         } else if (ev == WheelEvent::OK_LONG) {
             gLabOpen = false;
@@ -1364,7 +1492,6 @@ static void handleMenuWheel(WheelEvent ev) {
             gVfd.invalidate();
         } else if (ev == WheelEvent::OK_SHORT) {
             const bool zh = (gCfg.language == 1);
-            (void)zh;
             if (gMenuLabIdx == LAB_RETRO) {
                 gLabOpen = false;
                 gMenuOpen = false;
@@ -1377,6 +1504,16 @@ static void handleMenuWheel(WheelEvent ev) {
                 gLabOpen = false;
                 gMenuOpen = false;
                 switchApp(AppId::MUSICBOX);
+            } else if (gMenuLabIdx == LAB_PLUGIN) {
+                gLabOpen = false;
+                gMenuOpen = false;
+                PluginSlotManager::SlotInfo info{};
+                if (pluginSlot().prepareLaunch(&info)) {
+                    showToast(zh ? "正在启动插件槽..." : "LAUNCHING PLUGIN...", 1200);
+                    gPendingPluginRestartMs = millis() + 350UL;
+                } else {
+                    showToast(zh ? "插件槽为空或无效" : "PLUGIN SLOT INVALID", 1000);
+                }
             } else {
                 gLabOpen = false;
                 gMenuOpen = false;
@@ -1473,6 +1610,25 @@ static void dispatchWheelEvent(WheelEvent ev, uint32_t nowMs) {
         return;
     }
     gBuzzer.playClick();                 // FW-03: 2700 Hz / 4 ms crisp wheel click
+    // #V12-A: EXT_CANVAS mode intercepts wheel input and broadcasts to host!
+    if (extCanvas().isActive(nowMs)) {
+        const char* k = "OK";
+        switch (ev) {
+            case WheelEvent::LEFT:       k = "LEFT"; break;
+            case WheelEvent::RIGHT:      k = "RIGHT"; break;
+            case WheelEvent::OK_SHORT:   k = "OK"; break;
+            case WheelEvent::OK_DOUBLE:  k = "DOUBLE"; break;
+            case WheelEvent::OK_LONG:    k = "LONG"; break;
+            case WheelEvent::LEFT_LONG:  k = "LEFT"; break;
+            case WheelEvent::RIGHT_LONG: k = "RIGHT"; break;
+            default: k = "OK"; break;
+        }
+        const uint32_t seq = extCanvas().pushInput(k, nowMs);
+        char wsMsg[32];
+        snprintf(wsMsg, sizeof(wsMsg), "INPUT:%lu:%s", static_cast<unsigned long>(seq), k);
+        gPortal.broadcastWsText(wsMsg, nowMs);
+        return;
+    }
     if (gTubeFx.isWakeActive()) {
         // V3.8.29: Any physical wheel click/turn during wake ignition immediately interrupts for 0-lag response!
         gTubeFx.cancelWake(gVfd);
@@ -1561,18 +1717,24 @@ static void dispatchWheelEvent(WheelEvent ev, uint32_t nowMs) {
                                : ((ev == WheelEvent::RIGHT_LONG) ? WheelEvent::RIGHT : ev);
         const bool wasMediaCtrl = (gActiveAppId == AppId::BRIEFING) && gAppBriefing.isMediaCtrlActive(nowMs);
         AppBase* app = gApps[static_cast<int>(gActiveAppId)];
+        const uint8_t prevGrayMode = gCfg.grayMode;
         if (app->onWheel(appEv, gSnap, gCfg)) {
-            if (gActiveAppId == AppId::LAB3D) {
+            if (gActiveAppId == AppId::LAB3D || (gActiveAppId == AppId::DASHBOARD && gCfg.grayMode != prevGrayMode)) {
                 saveSettings();
             }
             if (gActiveAppId == AppId::CLOCK && ev == WheelEvent::OK_SHORT) {
-                static const char* const CLK_CN[3] = {"1/3 气象表盘", "2/3 大字表盘", "3/3 双域气候"};
-                static const char* const CLK_EN[3] = {"1/3 WEATHER", "2/3 MINIMAL", "3/3 DUAL CLIMATE"};
-                static const char* const CLK_RH_CN[3] = {"1/3 纵轴标准", "2/3 科室铭牌", "3/3 气候档案"};
-                static const char* const CLK_RH_EN[3] = {"1/3 AXIS STD", "2/3 SECTION", "3/3 CLIMATE"};
-                const uint8_t st = (gCfg.clockStyle < 3) ? gCfg.clockStyle : 0;
-                if (gCfg.uiTheme == 1) showToast((gCfg.language == 1) ? CLK_RH_CN[st] : CLK_RH_EN[st], 950);
-                else showToast((gCfg.language == 1) ? CLK_CN[st] : CLK_EN[st], 950);
+                static const char* const CLK_CN[4] = {"1/4 天气时钟", "2/4 极简秒环", "3/4 桌面看板", "4/4 实时地球"};
+                static const char* const CLK_EN[4] = {"1/4 WEATHER", "2/4 MINIMAL RING", "3/4 DESK PANEL", "4/4 LIVE EARTH"};
+                static const char* const CLK_RH_CN[3] = {"1/3 翻页时钟", "2/3 实时地球", "3/3 桌面看板"};
+                static const char* const CLK_RH_EN[3] = {"1/3 FLIP CLOCK", "2/3 LIVE EARTH", "3/3 DESK PANEL"};
+                if (gCfg.uiTheme == 1) {
+                    const uint8_t st = (gCfg.clockStyle < 3) ? gCfg.clockStyle : 0;
+                    showToast((gCfg.language == 1) ? CLK_RH_CN[st] : CLK_RH_EN[st], 950);
+                } else {
+                    const uint8_t st = (gCfg.clockStyle < 4) ? gCfg.clockStyle : 0;
+                    showToast((gCfg.language == 1) ? CLK_CN[st] : CLK_EN[st], 950);
+                    // #FW-38A: no cold-cathode flicker on M3E clock dial switches (only true boot / radar wake)
+                }
             } else if (gActiveAppId == AppId::PCMON && ev == WheelEvent::OK_SHORT) {
                 static const char* const PCM_CN[4] = {"1/4 实时示波", "2/4 双环仪表", "3/4 三栏概览", "4/4 四轨负载"};
                 static const char* const PCM_EN[4] = {"1/4 WAVEFORM", "2/4 DUAL RINGS", "3/4 TRI-PANEL", "4/4 QUAD BARS"};
@@ -1731,6 +1893,8 @@ void setup() {
     gBuzzer.setClickEnabled(gCfg.buzzer_click);
     gBuzzer.setMuted(gCfg.dnd_mute);
     gVfd.setBamLabMode(gCfg.bam_lab_mode);
+    gVfd.setGrayMode(gCfg.grayMode != 0);
+    gCanvas.setGrayEnabled(gCfg.grayMode != 0);
     gSw2.reset();
 
     // Init Astra-Lite easing springs
@@ -1768,14 +1932,17 @@ void setup() {
     Serial.printf("[BOOT] Peripherals: AHT=%d RTC=%d FS=%d FONT=%d\n",
                   gSnap.ahtOk, gSnap.rtcOk, gSnap.sdMounted, gStore.fontReady() ? 1 : 0);
 
-    Serial.println("[BOOT] 3/5 Play VFD Tube Cold-Start Ignition...");
+    Serial.println("[BOOT] 3/5 Tube FX hooks ready (legacy boot cold-start removed in #FW-38A)");
     gTubeFx.setSparkCallback([](uint8_t intensity) {
-        gBuzzer.playArcPulse(intensity);     // FW-03: micro-arc crackle follows real sparks
+        if (gCfg.bootSfxEn) gBuzzer.playArcPulse(intensity); // FW-03/FW-43: gated by user bootSfxEn
     });
     gTubeFx.setTickCallback([]() {
-        gBuzzer.tick(millis());              // keep non-blocking arc one-shots terminating during boot waits
+        gBuzzer.tick(millis());              // keep non-blocking arc one-shots terminating during waits
     });
-    gTubeFx.playBootColdStart(gVfd, gCanvas, gCfg, gSnap);
+    gVfd.setBrightnessTau(gCfg.autoBrightness ? VfdGp1247::AUTO_TAU_MS : VfdGp1247::MANUAL_TAU_MS);
+    gVfd.setBrightness(currentRequestedBrightness());
+    gVfd.setPower(true);
+    gSnap.displaySleeping = false;
     gSnap.currentBrightness = gVfd.brightness();
 
     // 3. Wi-Fi, mDNS, NTP, OTA & WebUI (init lwIP before UDP socket bind)
@@ -1920,6 +2087,64 @@ void setup() {
         gAppClock.triggerTestLightning(millis(), fx);
         gLastRenderMs = 0;
     };
+    // #FW-39: runtime-only weather FX preview (zero NVS writes!), auto-switch to Clock dial 0!
+    cbs.setWxDemo = [](const char* key) {
+        const uint8_t id = AppClock::wxDemoIdFromKey(key);
+        gAppClock.setRuntimeWxDemo(id);
+        if (id != 0) {
+            gManualSleep = false;
+            gRadar.notifyUserActivity(millis());
+            if (gSnap.displaySleeping || !gVfd.isPowered()) setDisplayPower(true);
+            gMenuOpen = false;
+            gCfg.clockStyle = 0; // ensure full-screen 4-level volumetric weather dial (runtime only)
+            if (gActiveAppId != AppId::CLOCK) {
+                gSkipPageAnim = true;
+                switchApp(AppId::CLOCK, 0);
+                gSkipPageAnim = false;
+            }
+            if (id == 13) gAppClock.triggerTestLightning(millis(), 146);
+            showToast(gCfg.language == 1 ? "天气试播已开启" : "WX PREVIEW ON", 900);
+        } else {
+            showToast(gCfg.language == 1 ? "已恢复真实天气" : "LIVE WEATHER", 900);
+        }
+        gVfd.invalidate();
+        gLastRenderMs = 0;
+    };
+    cbs.getWxDemoKey = []() -> const char* {
+        return AppClock::wxDemoKeyFromId(gAppClock.runtimeWxDemo());
+    };
+    // #FW-42: runtime-only neon cold-start (11-step + EMP) & standalone EMP pulse (zero NVS writes!)
+    cbs.playColdStart = []() {
+        gManualSleep = false;
+        gRadar.notifyUserActivity(millis());
+        if (gSnap.displaySleeping || !gVfd.isPowered()) {
+            setDisplayPower(true);
+            if (gTubeFx.isWakeActive()) gTubeFx.cancelWake(gVfd);
+        }
+        if (gTubeFx.isWakeActive()) gTubeFx.cancelWake(gVfd);
+        gTransitions.cancel();
+        uint32_t snapNowMs = millis();
+        if (((snapNowMs / 500UL) & 1UL) != 0UL) snapNowMs += 500UL;
+        const bool offloadActive = (gCfg.offloadEnabled && gOffload.isActiveFor(gActiveAppId, snapNowMs));
+        if (gMenuOpen) renderAstraQuickMenu(0.016f);
+        else if (offloadActive) gOffload.blitToCanvas(gCanvas);
+        else gApps[static_cast<int>(gActiveAppId)]->render(gCanvas, gSnap, gCfg, snapNowMs);
+        const uint16_t targetB = currentRequestedBrightness();
+        gWakeDemoActive = true;
+        gTubeFx.beginWakeIgnition(gVfd, gCanvas, 2, 2, bright500ToStep8(targetB), nullptr, 0, true);
+        gSnap.currentBrightness = gVfd.brightness();
+        gLastRenderMs = millis();
+    };
+    cbs.triggerEmp = []() {
+        gManualSleep = false;
+        gRadar.notifyUserActivity(millis());
+        if (gSnap.displaySleeping || !gVfd.isPowered()) {
+            setDisplayPower(true);
+        }
+        gTubeFx.triggerEmpPulse(millis());
+        gVfd.invalidate();
+        gLastRenderMs = 0;
+    };
     // FW-12: WebUI "试播当前页亮屏动效" -> ALWAYS force a real current-page getWakeZones ignition,
     // even when tubeFxEnabled is off or tubeIgniteStyle==0 (style fallback = 2), without touching NVS.
     cbs.playWakeFx = []() {
@@ -1945,7 +2170,8 @@ void setup() {
         const uint16_t targetB = currentRequestedBrightness();
         gWakeDemoActive = true;
         gTubeFx.beginWakeIgnition(gVfd, gCanvas, demoStyle, gCfg.tubeAgedBallast,
-                                  bright500ToStep8(targetB), zones, zoneCount);
+                                  bright500ToStep8(targetB), zones, zoneCount,
+                                  gCfg.tubeAgedBallast >= 1);
         gSnap.currentBrightness = gVfd.brightness();
         gLastRenderMs = millis();
         showToast(gCfg.language == 1 ? "亮屏动效 试播" : "WAKE FX DEMO");
@@ -1979,8 +2205,27 @@ void setup() {
         gBuzzer.tick(millis());
         // FW-13 P0: never re-enter HTTP server mid-SPI transaction (only wheel + buzzer tick)
     });
+    AppClock::setShortEmpTrigger([](float strength) {
+        gTubeFx.triggerShortEmp(millis(), strength); // #FW-44: restrained short EMP on real lightning bolt
+    });
+    AppClock::setPcAutoDashCallback([]() {
+        if (gActiveAppId == AppId::CLOCK && gCfg.clockStyle != 2) {
+            gCfg.clockStyle = 2; // #FW-44: auto-jump to 3/3 desk dashboard once on PC monitor connect edge
+        }
+    });
     gAppPcMon.beginNetwork();
     gAppAudio.beginNetwork();
+    AppClock::setPcDashGetter([](uint32_t ms, bool& conn, uint8_t& cpu, uint8_t& gpu,
+                                 uint8_t& gpuT, uint8_t* cs, uint8_t* gs, uint8_t& sn) {
+        AppPcMon::DashSnapshot ds;
+        gAppPcMon.getDashSnapshot(ms, ds);
+        conn = ds.connected; cpu = ds.cpuPct; gpu = ds.gpuPct; gpuT = ds.gpuTempC;
+        sn = ds.sparkCount;
+        if (sn > 0) {
+            memcpy(cs, ds.cpuSpark, sn);
+            memcpy(gs, ds.gpuSpark, sn);
+        }
+    });
     // Legacy 4210 spectrum/lyric packets also drive the AUDIO page.
     AppPcMon::audioInject = [](uint8_t t, const uint8_t* p, uint16_t n, uint32_t ms) {
         gAppAudio.injectPacket(t, p, n, ms);
@@ -1988,7 +2233,6 @@ void setup() {
     gOffload.begin();
     Serial.printf("[BOOT] 5/5 Ready! IP=%s AP=%d HTTP=80\n", gSnap.ipStr, gSnap.apMode ? 1 : 0);
 
-    delay(550);
     gBuzzer.playBootChord();             // FW-03: gentle boot chord (respects volume/DND)
 
     // FW-12: every boot starts on dial 0 (3-Layer Weather), independent of NVS
@@ -1998,9 +2242,10 @@ void setup() {
     gApps[static_cast<int>(gActiveAppId)]->onEnter(gSnap, gCfg);
     gVfd.invalidate();
     gLastRenderMs = millis();
-    // FW-17B: Lone theme + rhineBootAnim => pre-render default page into fbTo_ and play 2000ms boot intro
-    if (gCfg.uiTheme == 1 && gCfg.rhineBootAnim) {
-        renderAppPageTo(gTransitions.fbTo_, AppId::CLOCK, millis());
+    // #FW-44: Unified 4-level Rhine Lab cold-boot film whenever rhineBootAnim is enabled (M3E OR Rhine!)
+    if (gCfg.rhineBootAnim) {
+        gCanvas.setGrayEnabled(gCfg.grayMode != 0);
+        renderAppPageTo(gTransitions.fbTo_, AppId::CLOCK, millis(), gTransitions.fbToLsb_);
         gTransitions.beginBootIntro(millis(), kRhineHooks);
         gLastRenderMs = 0;
     }
@@ -2018,6 +2263,8 @@ void loop() {
     gBuzzer.setMuted(gCfg.dnd_mute);
     gBuzzer.tick(nowMs);
     if (gVfd.bamLabMode() != gCfg.bam_lab_mode) gVfd.setBamLabMode(gCfg.bam_lab_mode);
+    if (gVfd.grayMode() != (gCfg.grayMode != 0)) gVfd.setGrayMode(gCfg.grayMode != 0);
+    gCanvas.setGrayEnabled(gCfg.grayMode != 0);
 
     // 1. Poll sensors, radar, wheel, ambient light, and network non-blockingly
     const uint32_t _ts0 = micros();
@@ -2170,7 +2417,7 @@ void loop() {
         }
         gAppPcMon.pollPackets(nowMs); // Always accept live PC Monitor UDP/COM6 stream!
 
-        // 1.1 Edge-Offload bidirectional UDP 4211 link (urn220e <-> ESP32-S3 1.5s automatic failover!)
+        // 1.1 Edge-Offload bidirectional UDP 4211 link (LAN host <-> ESP32-S3 1.5s automatic failover!)
         uint8_t curSubMode = 0;
         if (gActiveAppId == AppId::CLOCK) curSubMode = gCfg.clockStyle;
         const int8_t offTrans = gOffload.loop(nowMs, gActiveAppId, curSubMode, gMenuOpen, gSnap, gCfg);
@@ -2317,7 +2564,18 @@ void loop() {
         gSnap.currentBrightness = gVfd.brightness();
     }
 
+    // #V12-B: deferred restart after launching valid ota_1 plugin
+    if (gPendingPluginRestartMs != 0 && static_cast<int32_t>(nowMs - gPendingPluginRestartMs) >= 0) {
+        gPendingPluginRestartMs = 0;
+        gVfd.powerOff();
+        ESP.restart();
+    }
+
     // 5. Render active app + Astra-Lite overlay + Todo alert flash + dirty-band differential blit
+    if (gThemeSaveDueMs != 0 && static_cast<int32_t>(nowMs - gThemeSaveDueMs) >= 0) {
+        gThemeSaveDueMs = 0;
+        saveSettings();
+    }
     bool didRender = false;
     if (!gSnap.displaySleeping) {
         if (gTubeFx.isWakeActive()) {
@@ -2327,18 +2585,24 @@ void loop() {
         } else {
             AppBase* app = gApps[static_cast<int>(gActiveAppId)];
             gSnap.netSyncing = gPortal.netSyncing();
+            const bool extActive = extCanvas().isActive(nowMs);
             const bool transActive = gTransitions.isActive();
             const bool animActive = transActive || gMenuOpen || gPopInfo.isActive() ||
                                     inboxPopupVisible(nowMs) || gInvertFlashUntilMs != 0 ||
-                                    gNotifSlideStartMs != 0;
-            const uint32_t frameInterval = transActive ? 16 : (animActive ? 16 : app->targetFrameMs());
+                                    gNotifSlideStartMs != 0 || gTubeFx.isEmpActive();
+            const uint32_t frameInterval = extActive ? 16 : (transActive ? 16 : (animActive ? 16 : app->targetFrameMs()));
             if ((nowMs - gLastRenderMs) >= frameInterval) {
                 didRender = true;
                 const float dt = (nowMs - gLastRenderMs) * 0.001f;
                 gLastRenderMs = nowMs;
 
                 const uint32_t _tr0 = micros();
-                if (transActive) {
+                if (extActive) {
+                    extCanvas().blitTo(gCanvas);
+                    if (gPopInfo.isActive()) {
+                        gPopInfo.updateAndDraw(gCanvas, dt, nowMs, gCfg.uiTheme == 1);
+                    }
+                } else if (transActive) {
                     // FW-17B boot / theme switch / page switch motion engine owns the panel
                     gTransitions.render(gCanvas, nowMs, gCfg);
                 } else {
@@ -2357,6 +2621,10 @@ void loop() {
                     if (inboxPopupVisible(nowMs)) {
                         renderInboxPopup(gCanvas, nowMs, &gCfg, gCfg.uiTheme == 1);
                     }
+                    // #FW-42: standalone EMP tearing/noise/AC-ripple overlay (zero NVS writes!)
+                    if (gTubeFx.isEmpActive()) {
+                        gTubeFx.applyEmpIfActive(gCanvas, nowMs);
+                    }
                 }
                 _lrUs = micros() - _tr0;
                 const uint32_t _tv0 = micros();
@@ -2368,6 +2636,8 @@ void loop() {
                 gSnap.vfdAvgBytesPerFrame = gVfd.avgBytesPerFrame();
                 gSnap.vfdLastFrameUs = gVfd.lastFrameUs();
                 gSnap.vfdIntHz = gVfd.intFps();
+                gSnap.vfdBamHz = gVfd.bamHz();
+                gSnap.vfdGrayActive = gVfd.isGrayActive();
             }
             // V3.8.18 thermal: yield 1 ms when idle between frames so Core 1 enters WAITI sleep
             // instead of 100% 240 MHz busy-spinning (keeps HTTP/UDP latency < 2 ms, much cooler SoC!).

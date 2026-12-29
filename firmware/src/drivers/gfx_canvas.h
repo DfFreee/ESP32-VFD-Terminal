@@ -4,30 +4,77 @@
 
 class GfxCanvas {
 public:
+    enum GrayLevel : uint8_t {
+        GRAY_0 = 0, // 0%   (MSB=0, LSB=0)
+        GRAY_1 = 1, // 33%  (MSB=0, LSB=1)
+        GRAY_2 = 2, // 67%  (MSB=1, LSB=0)
+        GRAY_3 = 3  // 100% (MSB=1, LSB=1)
+    };
+
     static constexpr int W = BoardPins::VFD_WIDTH;
     static constexpr int H = BoardPins::VFD_HEIGHT;
     static constexpr int BANDS = BoardPins::VFD_BANDS;
     static constexpr int BUF_SIZE = BANDS * W;
 
-    explicit GfxCanvas(uint8_t (&fb)[BANDS][W]) : fb_(fb) {}
+    explicit GfxCanvas(uint8_t (&fb)[BANDS][W], uint8_t (*fbLsb)[BANDS][W] = nullptr)
+        : fb_(fb), fbLsb_(fbLsb) {}
+
+    void attachLsb(uint8_t (&fbLsb)[BANDS][W]) { fbLsb_ = &fbLsb; }
+    void setGrayEnabled(bool en) { grayEnabled_ = en; }
+    bool grayEnabled() const { return grayEnabled_ && (fbLsb_ != nullptr); }
 
     void clear(bool fill = false);
 
     inline void setPixel(int x, int y, bool on = true) {
         if (static_cast<unsigned>(x) >= W || static_cast<unsigned>(y) >= H) return;
         const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
-        if (on) fb_[y >> 3][x] |= mask;
-        else    fb_[y >> 3][x] &= static_cast<uint8_t>(~mask);
+        const int b = y >> 3;
+        if (on) {
+            fb_[b][x] |= mask;
+            if (fbLsb_) (*fbLsb_)[b][x] |= mask;
+        } else {
+            const uint8_t inv = static_cast<uint8_t>(~mask);
+            fb_[b][x] &= inv;
+            if (fbLsb_) (*fbLsb_)[b][x] &= inv;
+        }
+    }
+
+    inline void setPixelGray(int x, int y, uint8_t level) {
+        if (static_cast<unsigned>(x) >= W || static_cast<unsigned>(y) >= H) return;
+        if (level > 3) level = 3;
+        if (!grayEnabled_ || !fbLsb_) {
+            setPixel(x, y, level >= 1);
+            return;
+        }
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+        const uint8_t inv = static_cast<uint8_t>(~mask);
+        const int b = y >> 3;
+        if (level & 0x02u) fb_[b][x] |= mask;
+        else               fb_[b][x] &= inv;
+        if (level & 0x01u) (*fbLsb_)[b][x] |= mask;
+        else               (*fbLsb_)[b][x] &= inv;
+    }
+
+    inline uint8_t getPixelGray(int x, int y) const {
+        if (static_cast<unsigned>(x) >= W || static_cast<unsigned>(y) >= H) return 0;
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+        const int b = y >> 3;
+        const uint8_t msb = (fb_[b][x] & mask) ? 2u : 0u;
+        const uint8_t lsb = (fbLsb_ && ((*fbLsb_)[b][x] & mask)) ? 1u : 0u;
+        return static_cast<uint8_t>(msb | lsb);
     }
 
     inline bool getPixel(int x, int y) const {
         if (static_cast<unsigned>(x) >= W || static_cast<unsigned>(y) >= H) return false;
-        return (fb_[y >> 3][x] & (0x80u >> (y & 7))) != 0;
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+        return (fb_[y >> 3][x] & mask) != 0 || (fbLsb_ && ((*fbLsb_)[y >> 3][x] & mask) != 0);
     }
 
     inline void xorPixel(int x, int y) {
         if (static_cast<unsigned>(x) >= W || static_cast<unsigned>(y) >= H) return;
-        fb_[y >> 3][x] ^= static_cast<uint8_t>(0x80u >> (y & 7));
+        const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+        fb_[y >> 3][x] ^= mask;
+        if (fbLsb_) (*fbLsb_)[y >> 3][x] ^= mask;
     }
 
     void drawHLine(int x, int y, int len, bool on = true);
@@ -94,8 +141,30 @@ public:
     // UI widgets
     void drawProgressBar(int x, int y, int w, int h, float frac);
 
+    // FW-35: true 4-level BAM hardware grayscale drawing primitives (zero heap)
+    void drawHLineGray(int x, int y, int len, uint8_t level);
+    void drawVLineGray(int x, int y, int len, uint8_t level);
+    void drawLineGray(int x0, int y0, int x1, int y1, uint8_t level);
+    void drawRectGray(int x, int y, int w, int h, uint8_t level);
+    void fillRectGray(int x, int y, int w, int h, uint8_t level);
+    void drawRoundRectGray(int x, int y, int w, int h, int r, uint8_t level);
+    void fillRoundRectGray(int x, int y, int w, int h, int r, uint8_t level);
+    void fillTriangleGray(int x0, int y0, int x1, int y1, int x2, int y2, uint8_t level);
+    void drawCharGray(int x, int y, char c, uint8_t scale, uint8_t level);
+    void drawTextGray(int x, int y, const char* str, uint8_t scale, uint8_t level);
+    void drawText35Gray(int x, int y, const char* str, uint8_t level, int step = 4);
+    void drawTextMixGray(int x, int y, const char* utf8, uint8_t level);
+    void drawTextMixClippedGray(int x, int y, int maxW, const char* utf8, uint8_t level);
+    void drawTextMixEllipsisGray(int x, int y, int maxW, const char* utf8, uint8_t level);
+    void drawCircleGray(int cx, int cy, int r, uint8_t level);
+    void drawDiagHatch45Gray(int x, int y, int w, int h, int pitch = 6, int thick = 2, uint8_t level = GRAY_1);
+    void drawSwissProgressBarGray(int x, int y, int w, int h, float ratio, bool showCursor = true);
+
     uint8_t (&raw())[BANDS][W] { return fb_; }
+    uint8_t (*rawLsb())[BANDS][W] { return fbLsb_; }
 
 private:
     uint8_t (&fb_)[BANDS][W];
+    uint8_t (*fbLsb_)[BANDS][W] = nullptr;
+    bool grayEnabled_ = true;
 };

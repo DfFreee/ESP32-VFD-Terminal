@@ -9,11 +9,8 @@ import {
   Download,
   FileCode2,
   Film,
-  Gamepad2,
   HardDriveUpload,
   Loader2,
-  Lock,
-  ShieldAlert,
   Type,
   UploadCloud,
   Usb,
@@ -22,6 +19,7 @@ import { toast } from 'sonner';
 import type { DeviceStatus } from '../transport/types';
 import { isTauri, tauriInvoke } from '../transport/tauriEnv';
 import { InfoTip } from '../components/InfoTip';
+import { PluginSlotCard } from '../components/PluginSlotCard';
 import {
   VFDV_H,
   VFDV_W,
@@ -663,30 +661,8 @@ export function FlashView({ status, onUploadFile }: FlashViewProps) {
         )}
       </section>
 
-      {/* Reserved DOOM Dual-Partition Plugin Slot Card */}
-      <section className="studio-card border-dashed p-5 opacity-90">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--surface-alt)] text-[var(--accent)]">
-              <Gamepad2 className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-semibold">双分区插件槽（app1 / DOOM 扩展位）</h3>
-                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                  <Lock className="h-2.5 w-2.5" /> 预留
-                </span>
-              </div>
-              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                16MB Flash 独立预留 app1 插件分区，支持未来按需热切换扩展。
-              </p>
-            </div>
-          </div>
-          <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--text-muted)]">
-            <ShieldAlert className="h-3.5 w-3.5" /> 隔离保护
-          </div>
-        </div>
-      </section>
+      {/* #V12-B: Active ota_1 4MB Offline Standalone Plugin Slot Card */}
+      <PluginSlotCard selPort={selPort} wifiHost={status?.ip} onUploadFile={onUploadFile} />
     </div>
   );
 }

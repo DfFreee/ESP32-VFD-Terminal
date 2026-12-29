@@ -37,13 +37,14 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 ## What Can It Do?
 
 ### 1. Standalone Features (Works Without a PC)
-- **Multi-Face Clock & Auto Time Sync**: Syncs automatically over Wi-Fi, backed by an onboard precision RTC (`RX8025T`) with a `CR1220` coin cell so time is never lost when unplugged. Includes multiple watch faces with smooth rolling digit animations.
+- **75Hz Native 4-Level Hardware Grayscale**: Uses dual-page GRAM alternation and 2-bit modulation on the GP1247AI for flicker-free four-level shading (`L0`–`L3`), giving crisp visual depth to typography, charts, stipple patterns, and retro VFD tube ignition / sleep-fade transitions.
+- **Dual-Theme Watch Faces**: Syncs automatically over Wi-Fi, backed by an onboard precision RTC (`RX8025T`) with a `CR1220` coin cell so time is never lost when unplugged. Includes an animated weather clock, a **geostationary real-time Earth horizon face** (locked to your timezone meridian with optional live cloud sync from 5 public weather satellites and offline cloud fallback), and a compact music/PC telemetry dashboard.
 - **Live Weather & 6-Day Forecast**: Search and switch cities directly from the desktop app or web interface, showing live temperature, weather conditions, and a 6-day high/low temperature curve.
 - **Indoor Climate & Auto-Brightness**: Onboard temperature/humidity sensor (`AHT20`) and photoresistor (`GL5528`) display room climate and automatically dim the VFD at night.
 - **Presence Detection Auto Sleep/Wake**: Onboard 24GHz mmWave radar (`HLK-LD2410D`) reliably detects even stationary presence while you type, turning off the VFD when you step away to preserve phosphor lifespan and waking instantly when you sit back down.
 - **Pomodoro Focus Timer**: Configure focus duration and rounds directly with the jog wheel, with gentle buzzer melodies when a session completes.
 - **Daily Briefing & Custom Info Cards**: Combines weather, media controls, 6-day forecast, room climate, 4 customizable info cards (Bilibili followers, GitHub stats, countdowns, PC metrics, or custom JSON endpoints), and a to-do list.
-- **Extras**: Hardware diagnostics page, 3D wireframe demo, and monochrome `.vfdv` video playback.
+- **Extras**: Hardware diagnostics page, 3D wireframe demo, 8-bit music box, wide mini-game, and monochrome `.vfdv` video playback.
 
 ### 2. Connected Windows PC Features
 - **Bilingual Lyrics + Live 32-Band Audio Spectrum**: Automatically captures currently playing media on Windows with real-time 32-band audio spectrum and CJK/Latin/Korean/Japanese mixed lyrics. Long lines automatically calculate scroll speed from the LRC line duration so you always finish reading before the line ends.
@@ -54,7 +55,10 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 - **Portable Native Windows App**: Built with React + TypeScript + Tauri (Rust), minimizes to the system tray to keep background services running cleanly.
 - **Dual-Mode USB / Wi-Fi Connection**: Plug in USB for zero-prompt 60FPS live screen mirroring and mouse remote control, or connect over Wi-Fi with built-in automatic LAN device discovery.
 - **All-in-One Control**: Drag-and-drop menu ordering, theme switching (Industrial / Modern), city weather search, custom card & to-do management, background companion toggles, sensor/radar tuning, JSON config backup/restore, local MP4-to-`.vfdv` video conversion, and **one-click USB firmware flashing** (preserving your Wi-Fi & personal settings by default).
-- **Local Open HTTP API**: Built-in `http://127.0.0.1:41740/v1` API (works transparently over USB or Wi-Fi) so you can push notifications, update cards, or control pages from Python, Home Assistant, or AI scripts. See [studio/OPEN_API.md](studio/OPEN_API.md).
+- **Three-Tier Open Plugin Ecosystem**:
+  1. **Studio Local Card Plugins (`studio/plugins/cards/`)**: Add custom cards with declarative HTTP JSON configs or local scripts without recompiling firmware (3 demo plugins included).
+  2. **Native 4-Level Canvas Streaming & Input Events (`/v1` Open API)**: Stream `253×63` 4-level grayscale frames directly from Python, Node.js, or any language over `http://127.0.0.1:41740/v1` while polling wheel/side-key input events (includes zero-dependency Python demo `studio/examples/vfd_snake_gray4.py`). See [studio/OPEN_API.md](studio/OPEN_API.md).
+  3. **4MB Offline Standalone Plugin Slot (`ota_1` + `firmware_plugins/`)**: Upload and run large standalone ESP32-S3 firmware plugins over USB or Wi-Fi with triple brick-prevention safeguards (strict header verification, first-line boot-partition reset back to `app0` inside the plugin, and 1-second 8KB USB rescue in Studio). Long-press the side key or power-cycle anytime to return home (includes 4-level grayscale Game of Life example in `firmware_plugins/life_gray4/`).
 
 ---
 
@@ -79,10 +83,12 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 ```text
 ├── hardware/           # EasyEDA Pro project, BOM, datasheets & hardware guide (CC-BY-NC-SA 4.0)
 ├── enclosure/          # 2mm acrylic laser-cut DXF panels + 15° 3D-printed stand STL (CC-BY-NC-SA 4.0)
-├── firmware/           # ESP32-S3 PlatformIO firmware source code (MIT)
+├── firmware/           # ESP32-S3 PlatformIO main firmware source code (MIT)
+├── firmware_plugins/   # Standalone ota_1 4MB plugin examples incl. 4-gray Game of Life (MIT)
 ├── companion/          # Windows background companion scripts & helpers (MIT)
-├── studio/             # GP1247AI Studio desktop app source & Open API docs (MIT)
+├── studio/             # GP1247AI Studio desktop app, card plugins & Open API docs (MIT)
 ├── docs/               # Preview images & developer guide
+├── NOTICE              # Third-party Earth texture, satellite cloud & font attribution
 ├── LICENSE             # Software license (MIT)
 ├── README.md           # Chinese README
 └── README_EN.md        # English README
@@ -102,9 +108,10 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 2. Connect the board over USB, pick the serial port, and flash.
 
 ### 3. Launch GP1247AI Studio
-1. Download and extract `GP1247AI_Studio_Portable_v1.0.zip` from **Releases**.
+1. Download and extract `GP1247AI_Studio_Portable_v1.2.0.zip` from **Releases**.
 2. Double-click **`GP1247AI_Studio.exe`**.
 3. Connect directly over USB for instant 60FPS live mirroring, configure Wi-Fi & weather city, and toggle lyrics / PC monitoring services.
+4. To try an offline standalone plugin, flash `GP1247AI_Plugin_GameOfLife_4Gray.bin` (also bundled under `plugins/ota_apps/`) to the `ota_1` slot from the **Flash & Video** view, then launch it from the device menu (`Modules -> Launch Plugin Slot`).
 
 ---
 
@@ -129,6 +136,7 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 ## Credits & Notice
 
 - Built with open-source libraries & fonts: `React`, `Vite`, `Tauri`, `Tailwind CSS`, `lucide-react`, `sonner`, `cmdk`, `@dnd-kit`, `@number-flow/react`, `react-dropzone`, `@floating-ui/react`, `Montserrat` (SIL OFL), `JetBrains Mono` (SIL OFL), and `LibreHardwareMonitor`.
+- **Earth Textures, Satellite Feeds & Fonts**: See [NOTICE](NOTICE) for full attribution, including NASA Blue Marble / Black Marble (Public Domain), **Solar System Scope — 2K Earth Clouds ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), downsampled & quantized to 256×128 2-bit)**, NASA GIBS / EUMETSAT public meteorological imagery, and Fusion Pixel 10×10 (SIL OFL 1.1).
 - **Fan-Art Theme Disclaimer**: The built-in high-contrast industrial UI theme is a non-commercial fan tribute; all original trademarks and artistic IP belong to their respective owners.
 
 ---
@@ -137,5 +145,5 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 
 This repository uses a **dual software / hardware license**:
 
-- **Software (`firmware/`, `companion/`, `studio/`)**: **[MIT License](LICENSE)** (Copyright © 2026 DfFreee).
+- **Software (`firmware/`, `firmware_plugins/`, `companion/`, `studio/`)**: **[MIT License](LICENSE)** (Copyright © 2026 DfFreee).
 - **Hardware & Enclosure (`hardware/`, `enclosure/`)**: **[CC-BY-NC-SA 4.0 (Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International)](hardware/LICENSE)**. Free for personal learning, DIY builds, and non-commercial remixes with attribution; commercial sales without permission are prohibited.

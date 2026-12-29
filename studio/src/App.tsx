@@ -58,15 +58,15 @@ function isValidLanIpStr(ip: string): boolean {
 
 const LS_HOST = 'vfd_studio_host';
 const LS_SKIN = 'vfd_studio_skin';
-const DEFAULT_HOST = '192.168.137.63';
+const DEFAULT_HOST = 'vfd.local';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; sub: string; icon: React.ReactNode }> = [
-  { id: 'dashboard', label: '实时交互台', sub: '镜像 · 操控', icon: <MonitorPlay className="h-4 w-4" /> },
-  { id: 'layout', label: '页面编排', sub: '拖拽 · 参数', icon: <LayoutGrid className="h-4 w-4" /> },
-  { id: 'companion', label: '伴侣与音频', sub: '4 路服务', icon: <Radio className="h-4 w-4" /> },
-  { id: 'hardware', label: '硬件调试', sub: '传感器 · API', icon: <Wrench className="h-4 w-4" /> },
-  { id: 'flash', label: '固件工坊', sub: 'USB刷机 · 视频', icon: <HardDriveUpload className="h-4 w-4" /> },
-  { id: 'diagnostics', label: '诊断与雷达', sub: '16 门 · 串口', icon: <Activity className="h-4 w-4" /> },
+  { id: 'dashboard', label: '屏幕镜像', sub: '实时预览 · 远控', icon: <MonitorPlay className="h-4 w-4" /> },
+  { id: 'layout', label: '设备设置', sub: '页面 · 声光 · 网络', icon: <LayoutGrid className="h-4 w-4" /> },
+  { id: 'companion', label: '电脑联动', sub: '歌词 · 监控 · 通知', icon: <Radio className="h-4 w-4" /> },
+  { id: 'hardware', label: '传感与接口', sub: '传感器 · 本地 API', icon: <Wrench className="h-4 w-4" /> },
+  { id: 'flash', label: '刷机与视频', sub: 'USB 烧录 · 视频转码', icon: <HardDriveUpload className="h-4 w-4" /> },
+  { id: 'diagnostics', label: '自检与雷达', sub: '雷达 16 门 · 串口', icon: <Activity className="h-4 w-4" /> },
 ];
 
 export function App() {
@@ -244,6 +244,33 @@ export function App() {
     return () => window.clearInterval(id);
   }, [mode, connState.state, connState.usbBridgeReady, refreshStatus]);
 
+  // #FW-45: silently sync PC timezone offset (tzMin) & live satellite clouds (3s after connect, then every 30 min)
+  const tzSyncedKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (connState.state !== 'connected') {
+      tzSyncedKeyRef.current = '';
+      return;
+    }
+    if (mode === 'usb' && !connState.usbBridgeReady) return;
+    const targetIp = mode === 'wifi' ? (hostInput.trim() || DEFAULT_HOST) : (status?.ip?.trim() || '');
+    const key = `${mode}:${targetIp}`;
+    if (tzSyncedKeyRef.current !== key) {
+      tzSyncedKeyRef.current = key;
+      const tzMin = -new Date().getTimezoneOffset();
+      void getTransport(mode).postApi('/api/settings', { tzMin }).catch(() => undefined);
+    }
+    if (!isTauri() || !targetIp || targetIp === '0.0.0.0') return;
+    const syncCloudsQuiet = () => {
+      void tauriInvoke('earth_clouds_sync', { ip: targetIp }).catch(() => undefined);
+    };
+    const t0 = window.setTimeout(syncCloudsQuiet, 3000);
+    const iv = window.setInterval(syncCloudsQuiet, 30 * 60 * 1000);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(iv);
+    };
+  }, [mode, connState.state, connState.usbBridgeReady, hostInput, status?.ip, getTransport]);
+
   const connectWifiTo = useCallback(
     async (ip: string, showToast = true) => {
       const clean = ip.trim() || DEFAULT_HOST;
@@ -399,7 +426,7 @@ export function App() {
           toast.success('USB 60FPS 直连已就绪！', { description: st.detail });
           void refreshStatus();
         } else {
-          toast.info('已建立 USB 串口日志连接（升级至 #STUDIO-02 自动解锁 60FPS 直连）');
+          toast.info('已建立 USB 串口日志连接（升级至支持 USB 直连桥的固件即可解锁 60FPS）');
         }
       } catch (err) {
         toast.error(err instanceof Error ? err.message : 'USB 串口连接失败');
@@ -490,7 +517,7 @@ export function App() {
                   GP1247AI STUDIO
                 </div>
                 <div className="text-[10px] tracking-wider text-[var(--text-muted)]">
-                  {desktopMode ? 'DESKTOP NATIVE · v1.0' : 'OPEN-SOURCE CONSOLE · v0.1'}
+                  {desktopMode ? 'DESKTOP NATIVE · v1.2.0' : 'OPEN-SOURCE CONSOLE · v1.2.0'}
                 </div>
               </div>
             </div>
@@ -522,7 +549,7 @@ export function App() {
             </div>
             <InfoTip
               title="Wi-Fi / USB 统一传输层"
-              text="Wi-Fi 模式直连 ws://<host>:81 并通过 /vfd-api 代理消除 CORS；USB 模式通过 Web Serial 打开 ESP32-S3 实时日志，并预留 #STUDIO-02 UsbBridge 60FPS 二进制通道。"
+              text="Wi-Fi 模式直连 ws://<host>:81 并通过代理消除 CORS；USB 模式通过原生串口或 Web Serial 打开 ESP32-S3 实时日志与 60FPS 二进制通道。"
             />
 
             {/* Host input + Auto-Discovery Radar + Connect/Disconnect */}
@@ -535,7 +562,7 @@ export function App() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !connected) void handleConnectToggle();
                   }}
-                  placeholder="192.168.137.63 或 vfd.local"
+                  placeholder="vfd.local 或 192.168.x.x"
                   className="studio-input w-36 font-mono text-xs sm:w-40"
                 />
                 <button
@@ -685,7 +712,7 @@ export function App() {
 
           <div className="mt-auto hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-[11px] leading-relaxed text-[var(--text-muted)] lg:block">
             <div className="font-mono font-semibold text-[var(--text)]">
-              {desktopMode ? 'GP1247AI Desktop v1.0' : 'MIT Open Source'}
+              GP1247AI Studio v1.2.0
             </div>
             {desktopMode ? (
               <div className="mt-2 space-y-2">
@@ -708,7 +735,7 @@ export function App() {
                   />
                 </label>
                 <div className="font-mono text-[10px] opacity-80">
-                  固件基线 #FW-33B · 免弹窗 USB
+                  桌面原生版 v1.2.0 · 真四级灰度
                 </div>
               </div>
             ) : (
@@ -717,7 +744,7 @@ export function App() {
                   预留 Tauri v2 桌面壳适配层，当前纯浏览器直跑。
                 </div>
                 <div className="mt-1.5 font-mono text-[10px] opacity-80">
-                  固件基线 #FW-33B · NVS v23
+                  桌面网页版 v1.2.0 · 真四级灰度
                 </div>
               </>
             )}
@@ -739,6 +766,7 @@ export function App() {
           {navTab === 'layout' && (
             <LayoutView
               status={status}
+              deviceIp={mode === 'wifi' ? (hostInput.trim() || DEFAULT_HOST) : (status?.ip?.trim() || '')}
               onPostApi={handlePostApi}
               onSendCmd={handleSendCmd}
             />
@@ -776,6 +804,7 @@ export function App() {
         skin={skin}
         mode={mode}
         connected={connected}
+        grayMode={status?.grayMode}
         onSelectApp={(id) => handleSendCmd(`A:${id}`, `切换至 ${APP_BY_ID.get(id)?.label ?? id}`)}
         onSelectNav={setNavTab}
         onToggleSkin={toggleSkin}

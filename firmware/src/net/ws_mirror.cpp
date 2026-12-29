@@ -1,4 +1,5 @@
 #include "net/ws_mirror.h"
+#include "net/ext_canvas.h"
 #include <mbedtls/sha1.h>
 #include <mbedtls/base64.h>
 #include <lwip/sockets.h>
@@ -303,9 +304,83 @@ void WsMirror::serviceOpenRx(ClientSlot& s, uint32_t nowMs) {
                 }
             }
             cmdBuf[copyLen] = '\0';
-            if (plen <= 64u && copyLen > 0 && cmdCb_) {
-                totalCmdsRx_++;
-                cmdCb_(cmdBuf, cmdCtx_);
+            if (plen <= 64u && copyLen > 0) {
+                if (strcmp(cmdBuf, "CANVAS:RELEASE") == 0) {
+                    extCanvas().release();
+                } else if (cmdCb_) {
+                    totalCmdsRx_++;
+                    cmdCb_(cmdBuf, cmdCtx_);
+                }
+            }
+            avail = s.client.available();
+            continue;
+        }
+        // #V12-A: binary external canvas push (opcode 0x2, 0xCA + 4048B 2-bit gray frame)
+        if (opcode == 0x2) {
+            if (plen == ExtCanvasManager::GRAY2_BYTES + 1u) {
+                static uint8_t* sWsCanvasBuf = nullptr;
+                if (!sWsCanvasBuf) {
+                    sWsCanvasBuf = static_cast<uint8_t*>(heap_caps_malloc(ExtCanvasManager::GRAY2_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+                    if (!sWsCanvasBuf) sWsCanvasBuf = static_cast<uint8_t*>(malloc(ExtCanvasManager::GRAY2_BYTES));
+                }
+                const int magicRaw = s.client.read();
+                if (magicRaw < 0) {
+                    closeSlot(s);
+                    return;
+                }
+                const uint8_t magic = masked ? static_cast<uint8_t>(magicRaw ^ mask[0]) : static_cast<uint8_t>(magicRaw);
+                if (magic == 0xCAu && sWsCanvasBuf) {
+                    size_t got = 0;
+                    const uint32_t waitStart = millis();
+                    while (got < ExtCanvasManager::GRAY2_BYTES && (millis() - waitStart) < 120UL) {
+                        const int chunk = s.client.read(sWsCanvasBuf + got, ExtCanvasManager::GRAY2_BYTES - got);
+                        if (chunk > 0) {
+                            if (masked) {
+                                for (int i = 0; i < chunk; ++i) {
+                                    sWsCanvasBuf[got + static_cast<size_t>(i)] ^= mask[(got + static_cast<size_t>(i) + 1u) & 3u];
+                                }
+                            }
+                            got += static_cast<size_t>(chunk);
+                        } else {
+                            delay(0);
+                        }
+                    }
+                    if (got != ExtCanvasManager::GRAY2_BYTES) {
+                        // Incomplete binary payload would desync WS frame boundary -> close cleanly
+                        closeSlot(s);
+                        return;
+                    }
+                    extCanvas().pushFrameGray2(sWsCanvasBuf, got, nowMs);
+                } else {
+                    // Drain remaining unknown payload or close on short read
+                    size_t rem = plen - 1u;
+                    uint8_t drain[128];
+                    const uint32_t waitStart = millis();
+                    while (rem > 0 && (millis() - waitStart) < 80UL) {
+                        const size_t want = (rem > sizeof(drain)) ? sizeof(drain) : rem;
+                        const int chunk = s.client.read(drain, want);
+                        if (chunk > 0) rem -= static_cast<size_t>(chunk);
+                        else delay(0);
+                    }
+                    if (rem > 0) {
+                        closeSlot(s);
+                        return;
+                    }
+                }
+            } else {
+                size_t rem = plen;
+                uint8_t drain[128];
+                const uint32_t waitStart = millis();
+                while (rem > 0 && (millis() - waitStart) < 80UL) {
+                    const size_t want = (rem > sizeof(drain)) ? sizeof(drain) : rem;
+                    const int chunk = s.client.read(drain, want);
+                    if (chunk > 0) rem -= static_cast<size_t>(chunk);
+                    else delay(0);
+                }
+                if (rem > 0) {
+                    closeSlot(s);
+                    return;
+                }
             }
             avail = s.client.available();
             continue;
@@ -367,17 +442,18 @@ bool WsMirror::queueControl(ClientSlot& s, uint8_t opcode, const uint8_t* payloa
     return true;
 }
 
-bool WsMirror::queueFrame(ClientSlot& s, const uint8_t* frame, uint32_t seq, uint32_t nowMs) {
+bool WsMirror::queueFrame(ClientSlot& s, const uint8_t* frame, bool gray2, uint32_t seq, uint32_t nowMs) {
     if (s.txOff < s.txLen) return false; // backpressure: drop to latest next tick
 
-    uint8_t flags = 0;
+    const size_t rawLen = gray2 ? FB2_SIZE : FB_SIZE;
+    uint8_t flags = gray2 ? VM_FLAG_GRAY2 : 0u;
     const uint8_t* payload = frame;
-    size_t payloadLen = FB_SIZE;
+    size_t payloadLen = rawLen;
 
-    if (s.hasPrev) {
-        const size_t diffLen = encodeXorRle(s.prev, frame, FB_SIZE, encTmp_, sizeof(encTmp_));
-        if (diffLen > 0 && diffLen < FB_SIZE) {
-            flags = 1;
+    if (s.hasPrev && s.prevGray2 == gray2) {
+        const size_t diffLen = encodeXorRle(s.prev, frame, rawLen, encTmp_, sizeof(encTmp_));
+        if (diffLen > 0 && diffLen < rawLen) {
+            flags = static_cast<uint8_t>(flags | VM_FLAG_DIFF);
             payload = encTmp_;
             payloadLen = diffLen;
         }
@@ -412,12 +488,13 @@ bool WsMirror::queueFrame(ClientSlot& s, const uint8_t* frame, uint32_t seq, uin
     s.txLen = hdrLen + vmLen;
     s.txOff = 0;
     // Only advance prev/seq once encoded atomically into txBuf; txBuf finishes sending before next encode.
-    memcpy(s.prev, frame, FB_SIZE);
+    memcpy(s.prev, frame, rawLen);
     s.hasPrev = true;
+    s.prevGray2 = gray2;
     s.lastSentSeq = seq;
     s.lastPingMs = nowMs;
     totalFramesSent_++;
-    if (flags == 1) totalDiffFrames_++;
+    if (flags & VM_FLAG_DIFF) totalDiffFrames_++;
     return flushTx(s, nowMs);
 }
 
@@ -434,11 +511,12 @@ void WsMirror::pushIfChanged(const VfdGp1247& vfd, uint32_t nowMs) {
     }
     if (!anyNeed) return;
     uint32_t copiedSeq = seq;
-    vfd.copyCommittedFrame(curFrame_, &copiedSeq);
+    bool gray2 = false;
+    vfd.copyCommittedPlanes(curFrame_, curFrame_ + FB_SIZE, &copiedSeq, &gray2);
     for (int i = 0; i < MAX_CLIENTS; ++i) {
         ClientSlot& s = slots_[i];
-        if (s.state == SlotState::OPEN && s.txLen == 0 && (!s.hasPrev || s.lastSentSeq != copiedSeq)) {
-            queueFrame(s, curFrame_, copiedSeq, nowMs);
+        if (s.state == SlotState::OPEN && s.txLen == 0 && (!s.hasPrev || s.lastSentSeq != copiedSeq || s.prevGray2 != gray2)) {
+            queueFrame(s, curFrame_, gray2, copiedSeq, nowMs);
         }
     }
 }
@@ -475,6 +553,29 @@ void WsMirror::loop(const VfdGp1247& vfd, uint32_t nowMs) {
             s.lastPingMs = nowMs;
             if (queueControl(s, 0x9, nullptr, 0)) {
                 flushTx(s, nowMs);
+            }
+        }
+    }
+}
+
+void WsMirror::broadcastText(const char* text, uint32_t nowMs) {
+    if (!started_ || !text || !text[0]) return;
+    size_t len = strlen(text);
+    if (len > 120u) len = 120u;
+    uint8_t frame[124];
+    frame[0] = 0x81u; // FIN + text frame
+    frame[1] = static_cast<uint8_t>(len);
+    memcpy(frame + 2, text, len);
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        ClientSlot& s = slots_[i];
+        if (s.state != SlotState::OPEN) continue;
+        const int fd = s.client.fd();
+        if (fd < 0) continue;
+        if (s.txOff >= s.txLen) {
+            const ssize_t n = ::send(fd, frame, 2u + len, MSG_DONTWAIT);
+            if (n > 0) {
+                s.lastTxMs = nowMs;
+                totalBytesSent_ += static_cast<uint32_t>(n);
             }
         }
     }

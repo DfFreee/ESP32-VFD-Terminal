@@ -1367,9 +1367,11 @@ if (uiState_ == UiState::WIZARD_1) {
             }
         }
     }
-    // #FW-29 Direction A5: Swiss Brutalist Split Pomodoro console
+    // #FW-29 / #FW-36 Direction A5: Swiss Brutalist Split Pomodoro console (4-level gray!)
+    const bool g4 = gfx.grayEnabled();
     const char* phaseLbl = (phase_ == Phase::FOCUS) ? "FOCUS" : "BREAK";
-    LoneTrailKit::drawSwissPosterRail(gfx, 0, 0, 66, 63, "05", phaseLbl, true);
+    LoneTrailKit::drawSwissPosterRail(gfx, 0, 0, 66, 63, "05", phaseLbl, !g4);
+    if (g4) gfx.drawDiagHatch45Gray(0, 0, 66, 5, 6, 2, GfxCanvas::GRAY_1);
     gfx.fillRect(4, 44, 58, 14, false);
     char roundBadge[12];
     snprintf(roundBadge, sizeof(roundBadge), "R%u/%u", static_cast<unsigned>(roundCur), static_cast<unsigned>(maxRounds));
@@ -1439,7 +1441,8 @@ if (uiState_ == UiState::WIZARD_1) {
     else snprintf(footBuf, sizeof(footBuf), "TODAY %uM %uR  OK:%s",
                   static_cast<unsigned>(snap.todayPomoMin), static_cast<unsigned>(snap.todayPomoRounds),
                   paused_ ? "GO" : "PAUSE");
-    gfx.drawTextMixClipped(73, 52, 176, footBuf, true);
+    if (g4) gfx.drawTextMixClippedGray(73, 52, 176, footBuf, GfxCanvas::GRAY_2);
+    else    gfx.drawTextMixClipped(73, 52, 176, footBuf, true);
 }
 void AppPomodoro::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
     if (cfg.uiTheme == 1) { renderLoneTrail(gfx, snap, cfg, nowMs); return; }

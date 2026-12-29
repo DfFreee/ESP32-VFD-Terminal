@@ -3,29 +3,33 @@
 const uint16_t Buzzer::VOLUME_DUTY_PERMILLE[9] = {0, 10, 22, 40, 75, 130, 210, 320, 480};
 
 namespace {
-// Lightweight 8-bit style prompt melodies (flash-resident, zero heap)
-const Buzzer::Note MEL_BOOT_CHORD[]  = {{523, 80}, {659, 80}, {784, 80}, {1047, 150}};
-const Buzzer::Note MEL_POMO_WIN[]    = {{523, 90}, {659, 90}, {784, 90}, {1047, 120}, {784, 80}, {1047, 200}};
-const Buzzer::Note MEL_MESSAGE[]     = {{880, 70}, {1319, 110}};
-const Buzzer::Note MEL_AI_DONE[]     = {{1319, 90}, {1047, 150}};
-const Buzzer::Note MEL_SIT_REMIND[]  = {{784, 120}, {659, 140}, {784, 200}};
-// FW-05 8-bit music box short tunes
-const Buzzer::Note MEL_BOX_TWINKLE[] = {{523,140},{523,140},{784,140},{784,140},{880,140},{880,140},{784,240},{698,140},{698,140},{659,140},{659,140},{587,140},{587,140},{523,260}};
-const Buzzer::Note MEL_BOX_ODE[]     = {{659,120},{659,120},{698,120},{784,120},{784,120},{698,120},{659,120},{587,120},{523,120},{523,120},{587,120},{659,120},{659,160},{587,90},{587,240}};
-const Buzzer::Note MEL_BOX_SCALE[]   = {{523,90},{587,90},{659,90},{698,90},{784,90},{880,90},{988,90},{1047,160},{988,90},{880,90},{784,90},{698,90},{659,90},{587,90},{523,220}};
-const Buzzer::Note MEL_BOX_JINGLE[]  = {{659,120},{659,120},{659,180},{659,120},{659,120},{659,180},{659,120},{784,120},{523,120},{587,120},{659,300},{698,130},{698,130},{698,130},{698,180}};
-const Buzzer::Note MEL_BOX_HAPPY[]   = {{784,120},{784,120},{880,180},{784,180},{1047,180},{988,320},{784,120},{784,120},{880,180},{784,180},{1175,180},{1047,320},{784,120},{784,120},{1397,180},{1319,180},{1047,180},{988,180},{880,180}};
-const Buzzer::Note MEL_BOX_CHIME[]   = {{523,100},{659,100},{784,100},{1047,160},{880,100},{1047,100},{1319,260},{1047,100},{784,100},{523,220}};
+// #FW-37 MLT-7525 recomposed sound suite: resonant peak 2.7 kHz, sweet spot 1.8..3.8 kHz.
+// Zero heap, flash-resident, non-blocking sequencer, GPIO16 parked LOW when idle.
+const Buzzer::Note MEL_BOOT_CHORD[]  = {{2093, 55}, {2637, 55}, {3136, 55}, {3520, 120}}; // C7-E7-G7-A7
+const Buzzer::Note MEL_POMO_WIN[]    = {{2093, 65}, {2637, 65}, {3136, 65}, {3520, 95}, {3136, 60}, {3520, 160}};
+const Buzzer::Note MEL_MESSAGE[]     = {{2349, 48}, {3136, 85}};                          // D7 -> G7 crisp ping
+const Buzzer::Note MEL_AI_DONE[]     = {{2637, 48}, {3136, 52}, {3520, 95}};              // E7-G7-A7 precision chime
+const Buzzer::Note MEL_SIT_REMIND[]  = {{2637, 70}, {2093, 70}, {2637, 70}, {1976, 130}}; // gentle reminder
+// FW-37 music box tunes transposed cleanly into MLT-7525 1.8..3.8 kHz sweet spot (loud & crystal clear)
+const Buzzer::Note MEL_BOX_TWINKLE[] = {{2093,120},{2093,120},{3136,120},{3136,120},{3520,120},{3520,120},{3136,210},{2794,120},{2794,120},{2637,120},{2637,120},{2349,120},{2349,120},{2093,220}};
+const Buzzer::Note MEL_BOX_ODE[]     = {{2637,110},{2637,110},{2794,110},{3136,110},{3136,110},{2794,110},{2637,110},{2349,110},{2093,110},{2093,110},{2349,110},{2637,110},{2637,145},{2349,85},{2349,210}};
+const Buzzer::Note MEL_BOX_SCALE[]   = {{1976,80},{2093,80},{2349,80},{2637,80},{2794,80},{3136,80},{3520,80},{3729,140},{3520,80},{3136,80},{2794,80},{2637,80},{2349,80},{2093,80},{1976,180}};
+const Buzzer::Note MEL_BOX_JINGLE[]  = {{2637,110},{2637,110},{2637,165},{2637,110},{2637,110},{2637,165},{2637,110},{3136,110},{2093,110},{2349,110},{2637,260},{2794,115},{2794,115},{2794,115},{2794,165}};
+const Buzzer::Note MEL_BOX_HAPPY[]   = {{2349,110},{2349,110},{2637,160},{2349,160},{3136,160},{2960,260},{2349,110},{2349,110},{2637,160},{2349,160},{3520,160},{3136,260},{2349,110},{2349,110},{3729,160},{3520,160},{3136,160},{2960,160},{2637,170}};
+const Buzzer::Note MEL_BOX_CHIME[]   = {{2093,85},{2637,85},{3136,85},{3520,130},{3136,85},{3520,85},{3729,210},{3136,85},{2637,85},{2093,180}};
 
-const Buzzer::Note OS_CLICK[]   = {{Buzzer::CLICK_FREQ_HZ, Buzzer::CLICK_DUR_MS}};
-const Buzzer::Note OS_CONFIRM[] = {{2600, 30}};
-const Buzzer::Note OS_PREVIEW[] = {{2400, 40}};
-const Buzzer::Note OS_THUNDER[] = {{110, 45}, {65, 75}};
-// FW-17B RhineLabUI-inspired light electronic micro-drops (non-alert one-shots)
-const Buzzer::Note OS_RHINE_TICK[3] = {{2200, 28}, {2520, 28}, {2860, 28}};
-const Buzzer::Note OS_RHINE_DECRYPT[] = {{2500, 24}, {3350, 34}};
-const Buzzer::Note OS_RHINE_CONFIRM[] = {{1960, 32}, {2940, 48}};
-const Buzzer::Note OS_MUELSYSE_DROP[] = {{1320, 28}, {1760, 32}, {2340, 42}};
+const Buzzer::Note OS_CLICK[]        = {{Buzzer::CLICK_FREQ_HZ, Buzzer::CLICK_DUR_MS}}; // 2700 Hz, 4 ms
+const Buzzer::Note OS_CONFIRM[]      = {{2349, 24}, {3136, 36}};  // upward crisp confirm
+const Buzzer::Note OS_BACK[]         = {{2637, 24}, {1976, 38}};  // downward crisp cancel/back
+const Buzzer::Note OS_PREVIEW[]      = {{2700, 32}};              // resonant peak preview
+const Buzzer::Note OS_THUNDER[]      = {{1850, 28}, {1800, 42}};  // crisp coil-safe rumble
+// FW-37 Rhine vs M3E precision instrument micro-acoustics (all inside 1.8..3.8 kHz!)
+const Buzzer::Note OS_RHINE_TICK[3]  = {{2400, 18}, {2700, 18}, {3000, 18}};
+const Buzzer::Note OS_RHINE_DECRYPT[]= {{2489, 22}, {3322, 32}};
+const Buzzer::Note OS_RHINE_CONFIRM[]= {{2349, 28}, {3136, 44}};
+const Buzzer::Note OS_RHINE_THEME[]  = {{2093, 38}, {2637, 40}, {3520, 68}}; // cold sci-fi 3-note
+const Buzzer::Note OS_M3E_THEME[]    = {{1976, 38}, {2489, 40}, {2960, 68}}; // warm lively 3-note
+const Buzzer::Note OS_MUELSYSE_DROP[]= {{1976, 26}, {2489, 30}, {2960, 40}};
 } // namespace
 
 uint16_t Buzzer::dutyFromPermille(uint16_t permille) {
@@ -198,7 +202,12 @@ void Buzzer::playClick() {
 
 void Buzzer::playConfirmBeep() {
     if (muted_ || volume_ == 0) return;
-    startOneShot(OS_CONFIRM, 1, false);
+    startOneShot(OS_CONFIRM, 2, false);
+}
+
+void Buzzer::playBackBeep() {
+    if (muted_ || volume_ == 0) return;
+    startOneShot(OS_BACK, 2, false);
 }
 
 void Buzzer::playLevelPreview() {
@@ -208,11 +217,9 @@ void Buzzer::playLevelPreview() {
 
 void Buzzer::playArcPulse(uint8_t intensity) {
     if (muted_ || volume_ == 0) return;
-    // Micro arc crackle: 3.6 - 5.4 kHz, 3 - 9 ms depending on spark intensity.
-    const Note n = {
-        static_cast<uint16_t>(3600u + static_cast<uint16_t>(intensity) * 7u),
-        static_cast<uint16_t>(3u + static_cast<uint8_t>(intensity) / 42u)
-    };
+    // #FW-37: micro arc crackle tuned inside MLT-7525 sweet spot (2.6 - 3.8 kHz, 3 - 8 ms).
+    const uint16_t freq = static_cast<uint16_t>(2600u + (static_cast<uint32_t>(intensity) * 1200u) / 255u);
+    const Note n = { freq, static_cast<uint16_t>(3u + static_cast<uint8_t>(intensity) / 51u) };
     startOneShot(&n, 1, false);
 }
 
@@ -234,6 +241,16 @@ void Buzzer::playRhineDecrypt() {
 void Buzzer::playRhineConfirm() {
     if (muted_ || volume_ == 0) return;
     startOneShot(OS_RHINE_CONFIRM, 2, false);
+}
+
+void Buzzer::playRhineThemeChime() {
+    if (muted_ || volume_ == 0) return;
+    startOneShot(OS_RHINE_THEME, 3, false);
+}
+
+void Buzzer::playM3eThemeChime() {
+    if (muted_ || volume_ == 0) return;
+    startOneShot(OS_M3E_THEME, 3, false);
 }
 
 void Buzzer::playMuelsyseDrop() {

@@ -4,12 +4,14 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleDot,
+  CloudSun,
   Cpu,
   Droplets,
   Gauge,
   Grid2x2,
   Play,
   Radar,
+  RotateCcw,
   Sparkles,
   Sun,
   Thermometer,
@@ -42,6 +44,7 @@ export function DashboardView({
   const [smoothBuffer, setSmoothBuffer] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
   const [flushNonce, setFlushNonce] = useState(0);
+  const [wxPreview, setWxPreview] = useState<string>('off');
   const [mirrorStats, setMirrorStats] = useState<MirrorStats>({
     fps: 0,
     avgBytes: 0,
@@ -59,6 +62,24 @@ export function DashboardView({
 
   const activeApp = status ? APP_BY_ID.get(status.app) : undefined;
   const heapKb = status?.heap ? Math.round(status.heap / 1024) : 0;
+  const isGray4 = status?.grayMode !== undefined ? status.grayMode !== 0 : Boolean(mirrorStats.isGray2);
+  const bamHzNum = status?.bamHz && status.bamHz > 0 ? Math.round(status.bamHz) : 75;
+  const activeWxKey = status?.wxDemoKey ?? wxPreview;
+  const WX_DEMO_ITEMS: Array<{ key: string; label: string }> = [
+    { key: 'sunny', label: '晴天日晕' },
+    { key: 'cloudy', label: '多云体积云' },
+    { key: 'overcast', label: '阴天厚云' },
+    { key: 'light_rain', label: '小雨' },
+    { key: 'storm', label: '暴雨雷暴' },
+    { key: 'light_snow', label: '小雪' },
+    { key: 'heavy_snow', label: '大雪积雪' },
+    { key: 'fog', label: '大雾柔光' },
+    { key: 'clear_night', label: '晴夜弯月' },
+  ];
+  const triggerWxDemo = (key: string, label: string) => {
+    setWxPreview(key);
+    fire(`WXDEMO:${key}`, key === 'off' ? '已恢复真实天气' : `天气试播：${label}`);
+  };
 
   return (
     <div className="space-y-4">
@@ -78,12 +99,24 @@ export function DashboardView({
                 {activeApp.label} · {activeApp.enLabel}
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => fire(isGray4 ? 'G:0' : 'G:1', isGray4 ? '已切回 1-BIT 60FPS 模式' : '已切换为 4-GRAY 75Hz 真四级灰度')}
+              title="点击热切换 2-bit BAM 四级灰度与 1-bit 高速模式"
+              className={`cursor-pointer rounded border px-2 py-0.5 font-mono text-[11px] font-semibold transition ${
+                isGray4
+                  ? 'border-[var(--teal)] bg-[var(--surface-alt)] text-[var(--teal)] hover:opacity-85'
+                  : 'border-[var(--border)] bg-[var(--surface-alt)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text)]'
+              }`}
+            >
+              {isGray4 ? `4-GRAY ${bamHzNum}Hz` : '1-BIT 60FPS'}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
             <span className="font-mono text-[var(--teal)]">
               {connected && mirrorStats.hasFrame
-                ? `${mode === 'usb' && usbBridgeReady ? 'USB 60FPS · COM 直连' : 'WS :81'} · ${mirrorStats.lastFlags === 1 ? 'XOR-RLE' : 'FULL'} · ${mirrorStats.fps.toFixed(1)} fps · ${(mirrorStats.avgBytes / 1024).toFixed(2)} KB/帧`
+                ? `${mode === 'usb' && usbBridgeReady ? 'USB 60FPS · COM 直连' : 'WS :81'} · ${mirrorStats.isGray2 ? '2B-' : ''}${(mirrorStats.lastFlags & 1) === 1 ? 'XOR-RLE' : 'FULL'} · ${mirrorStats.fps.toFixed(1)} fps · ${(mirrorStats.avgBytes / 1024).toFixed(2)} KB/帧`
                 : mode === 'usb' && !usbBridgeReady && connected
                   ? 'USB 串口日志模式'
                   : '等待视频流…'}
@@ -162,6 +195,61 @@ export function DashboardView({
         </div>
       </section>
 
+      {/* #FW-39 / #STUDIO-07: Single-click live weather FX preview (NO auto-cycle button!) */}
+      <section className="studio-card px-4 py-3.5 sm:px-5">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CloudSun className="h-4 w-4 text-[var(--accent)]" />
+            <h3 className="text-sm font-semibold">实机天气特效试播</h3>
+            <span className="rounded bg-[var(--surface-alt)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
+              不写 NVS · 自动切至时钟主表盘
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => fire('FX:COLDSTART', '已触发老式荧光管冷启动启辉')}
+              className="studio-btn whitespace-nowrap px-2.5 py-1 text-xs"
+            >
+              ⚡ 试播老式启辉
+            </button>
+            <button
+              type="button"
+              onClick={() => fire('FX:EMP', '已注入 EMP 电磁干扰脉冲')}
+              className="studio-btn whitespace-nowrap px-2.5 py-1 text-xs"
+            >
+              📡 注入 EMP 脉冲
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerWxDemo('off', '恢复真实天气')}
+              className={`studio-btn whitespace-nowrap px-2.5 py-1 text-xs ${
+                activeWxKey === 'off' ? '' : 'studio-btn-primary'
+              }`}
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> 恢复真实天气
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {WX_DEMO_ITEMS.map((item) => {
+            const active = activeWxKey === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => triggerWxDemo(item.key, item.label)}
+                className={`studio-btn whitespace-nowrap px-2.5 py-1.5 text-xs ${
+                  active ? 'studio-btn-primary' : ''
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Rolling telemetry strip powered by @number-flow/react */}
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
         <MetricCard
@@ -229,9 +317,9 @@ export function DashboardView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               className="studio-btn"
-              onClick={() => fire('B:1', '试播莱茵开机大片')}
+              onClick={() => fire('B:1', '试播开机动画')}
             >
-              <Play className="h-3.5 w-3.5 text-[var(--accent)]" /> 试播开机大片
+              <Play className="h-3.5 w-3.5 text-[var(--accent)]" /> 试播开机动画
             </button>
             <button
               className="studio-btn"

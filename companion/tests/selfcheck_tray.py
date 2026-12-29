@@ -32,7 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FIRMWARE_DIR = ROOT.parent / "firmware"
-OLD_REPO_DIR = Path(r".\legacy_ref")
+OLD_REPO_DIR = Path("unused_legacy_repo")
 TRAY_EXE = ROOT / "VFD_Companion_Tray.exe"
 
 passed = 0

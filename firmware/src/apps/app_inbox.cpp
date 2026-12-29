@@ -213,6 +213,7 @@ void AppInbox::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
     (void)snap;
     gfx.clear(false);
     const bool zh = (cfg.language == 1);
+    const bool g4 = gfx.grayEnabled();
     NotificationInbox& ib = notificationInbox();
     const uint8_t n = ib.count();
     const uint8_t unread = ib.unreadCount();
@@ -238,7 +239,8 @@ void AppInbox::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         return;
     }
     const int winStart = (selected_ > 2) ? static_cast<int>(selected_) - 2 : 0;
-    // FW-19: strict equal-pitch rows (15px) across both themes, 12px row height.
+    const int selRow = constrain(static_cast<int>(selected_) - winStart, 0, 2);
+    // FW-19 / FW-38A: equal-pitch rows (15px), crisp L3 solid bar + L0 black text for selected row!
     const int rowY[3] = {16, 31, 46};
     for (int r = 0; r < 3; ++r) {
         const int idx = winStart + r;
@@ -247,20 +249,32 @@ void AppInbox::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         if (!it) continue;
         const int y = rowY[r];
         const bool high = (it->priority >= 1);
+        const bool isSel = (r == selRow);
+        if (isSel) gfx.fillRect(3, y, 247, 12, true);
         int textX = 4;
         int clipW = 240;
         if (high) {
-            // #FW-29: 4px 45° hatch left unread marker + solid inverse HIGH badge
-            LoneTrailKit::drawDiagHatch45(gfx, 2, y, 4, 11, 4, 2, true);
-            LoneTrailKit::drawInvertedBadge(gfx, 8, y, 30, 11, "HIGH", nullptr, true);
+            if (isSel) {
+                gfx.fillRect(2, y, 4, 11, false);
+                gfx.fillRect(8, y, 30, 11, false);
+                const int hw = gfx.measureTextWidth("HIGH", 1);
+                gfx.drawText(8 + (30 - hw) / 2, y + 2, "HIGH", 1, true);
+                for (int i = 0; i < 3; ++i) gfx.fillRect(181 + i * 7, y + 4, 3, 3, false);
+            } else {
+                LoneTrailKit::drawDiagHatch45(gfx, 2, y, 4, 11, 4, 2, true);
+                LoneTrailKit::drawInvertedBadge(gfx, 8, y, 30, 11, "HIGH", nullptr, true);
+                for (int i = 0; i < 3; ++i) gfx.fillRect(181 + i * 7, y + 4, 3, 3, true);
+            }
             textX = 43;
-            for (int i = 0; i < 3; ++i) gfx.fillRect(181 + i * 7, y + 4, 3, 3, true);
         } else {
-            if (it->unread) LoneTrailKit::drawDiagHatch45(gfx, 2, y, 4, 11, 4, 2, true);
-            else gfx.fillRect(3, y + 4, 3, 3, true);
+            if (it->unread) {
+                if (isSel) gfx.fillRect(2, y + 2, 4, 8, false);
+                else       LoneTrailKit::drawDiagHatch45(gfx, 2, y, 4, 11, 4, 2, true);
+            } else {
+                gfx.fillRect(3, y + 4, 3, 3, !isSel);
+            }
             textX = 11;
         }
-        // time right-aligned at 245-tw leaving >=5px black seam to body / severity squares
         int tw = 0;
         if (it->timeStr[0]) tw = gfx.measureTextMix(it->timeStr);
         const int tx = (tw > 0) ? (245 - tw) : 245;
@@ -268,33 +282,35 @@ void AppInbox::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         else clipW = (tx - 6) - textX;
         char line[128];
         const char* src = it->source[0] ? it->source : (zh ? "系统" : "SYS");
-        if (high) snprintf(line, sizeof(line), "%s %s", it->source[0] ? it->source : "", it->title[0] ? it->title : it->body);
-        else snprintf(line, sizeof(line), "%s %s", src, it->title[0] ? it->title : it->body);
-        if (clipW > 8) gfx.drawTextMixEllipsis(textX, y + 1, clipW, line, true);
-        if (tw > 0) gfx.drawTextMix(tx, y + 1, it->timeStr, true);
-    }
-    // FW-19: inverse selection bar follows selected_ with 150ms AstraEase spring slide.
-    const int selRow = constrain(static_cast<int>(selected_) - winStart, 0, 2);
-    const float targetY = static_cast<float>(rowY[selRow]);
-    if (!selPrimed_ || nowMs < selLastMs_) {
-        selY_.snap(targetY);
-        selPrimed_ = true;
-    } else {
-        const float dt = constrain((nowMs - selLastMs_) * 0.001f, 0.0f, 0.12f);
-        if (dt > 0.0f) {
-            selY_.setTarget(targetY);
-            selY_.step(dt);
+        const char* bodyTxt = it->title[0] ? it->title : it->body;
+        if (high) {
+            if (it->source[0]) snprintf(line, sizeof(line), "%s %s", it->source, bodyTxt);
+            else               snprintf(line, sizeof(line), "%s", bodyTxt); // #FW-38A: no leading space!
+        } else {
+            snprintf(line, sizeof(line), "%s %s", src, bodyTxt);
+        }
+        if (clipW > 8) {
+            if (isSel)                      gfx.drawTextMixEllipsis(textX, y + 1, clipW, line, false);
+            else if (g4 && !it->unread && !high) gfx.drawTextMixEllipsisGray(textX, y + 1, clipW, line, GfxCanvas::GRAY_1);
+            else if (g4 && !high)           gfx.drawTextMixEllipsisGray(textX, y + 1, clipW, line, GfxCanvas::GRAY_2);
+            else                            gfx.drawTextMixEllipsis(textX, y + 1, clipW, line, true);
+        }
+        if (tw > 0) {
+            if (isSel)  gfx.drawTextMix(tx, y + 1, it->timeStr, false);
+            else if (g4) gfx.drawTextMixGray(tx, y + 1, it->timeStr, it->unread ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1);
+            else         gfx.drawTextMix(tx, y + 1, it->timeStr, true);
         }
     }
+    selY_.snap(static_cast<float>(rowY[selRow]));
     selLastMs_ = nowMs;
-    const int barY = constrain(static_cast<int>(lroundf(selY_.val)), 14, 47);
-    gfx.invertRect(3, barY, 247, 12);
+    selPrimed_ = true;
 }
 void AppInbox::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
     if (cfg.uiTheme == 1) { renderLoneTrail(gfx, snap, cfg, nowMs); return; }
     (void)nowMs;
     gfx.clear(false);
     const bool zh = (cfg.language == 1);
+    const bool g4 = gfx.grayEnabled();
     NotificationInbox& ib = notificationInbox();
     const uint8_t n = ib.count();
     const uint8_t unread = ib.unreadCount();
@@ -358,11 +374,24 @@ void AppInbox::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
         if (it->timeStr[0]) timeW = gfx.measureTextMix(it->timeStr);
         const int xTitle = 21;
         const int maxTitleW = 242 - timeW - 5 - xTitle;
-        if (maxTitleW > 12) gfx.drawTextMixEllipsis(xTitle, y + 1, maxTitleW, titleBuf, !sel);
+        if (maxTitleW > 12) {
+            if (sel)                                gfx.drawTextMixEllipsis(xTitle, y + 1, maxTitleW, titleBuf, false);
+            else if (g4 && it->priority >= 1)       gfx.drawTextMixEllipsisGray(xTitle, y + 1, maxTitleW, titleBuf, GfxCanvas::GRAY_3);
+            else if (g4 && it->unread)              gfx.drawTextMixEllipsisGray(xTitle, y + 1, maxTitleW, titleBuf, GfxCanvas::GRAY_2);
+            else if (g4)                            gfx.drawTextMixEllipsisGray(xTitle, y + 1, maxTitleW, titleBuf, GfxCanvas::GRAY_1);
+            else                                    gfx.drawTextMixEllipsis(xTitle, y + 1, maxTitleW, titleBuf, true);
+        }
         if (it->timeStr[0]) {
             const int tx = 242 - timeW;
-            if (tx > xTitle + 20) gfx.drawTextMix(tx, y + 1, it->timeStr, !sel);
-            else M3eKit::drawText35RightHalo(gfx, it->timeStr, 242, y + 3, !sel, 4);
+            if (tx > xTitle + 20) {
+                if (sel)                            gfx.drawTextMix(tx, y + 1, it->timeStr, false);
+                else if (g4 && it->priority >= 1)   gfx.drawTextMixGray(tx, y + 1, it->timeStr, GfxCanvas::GRAY_3);
+                else if (g4 && it->unread)          gfx.drawTextMixGray(tx, y + 1, it->timeStr, GfxCanvas::GRAY_2);
+                else if (g4)                        gfx.drawTextMixGray(tx, y + 1, it->timeStr, GfxCanvas::GRAY_1);
+                else                                gfx.drawTextMix(tx, y + 1, it->timeStr, true);
+            } else {
+                M3eKit::drawText35RightHalo(gfx, it->timeStr, 242, y + 3, !sel, 4);
+            }
         }
     }
 }

@@ -3,16 +3,25 @@ pub mod card_plugins;
 pub mod city_search;
 pub mod companion_mgr;
 pub mod device_discovery;
+pub mod earth_clouds;
 pub mod flash_native;
 pub mod open_api;
 pub mod usb_native;
 pub mod wifi_proxy;
 
 use app_prefs::{get_desktop_prefs, set_desktop_prefs, PrefsStore};
-use card_plugins::{card_plugins_list, card_plugins_run, card_plugins_save, CardPluginStore};
+use card_plugins::{
+    card_plugins_list, card_plugins_run, card_plugins_save, list_card_plugins,
+    open_card_plugins_dir, run_card_plugin_now, set_card_plugin_enabled, set_card_plugin_slot,
+    CardPluginStore, LocalCardPluginManager,
+};
 use city_search::city_search;
 use device_discovery::discover_vfd_devices;
-use flash_native::{flash_inspect_bin, flash_inspect_bytes, flash_list_bundled, flash_start_usb, flash_start_usb_bytes};
+use earth_clouds::{earth_clouds_status, earth_clouds_sync, CloudSyncState};
+use flash_native::{
+    flash_inspect_bin, flash_inspect_bytes, flash_list_bundled, flash_start_usb,
+    flash_start_usb_bytes, plugin_flash_ota1_usb, plugin_list_local_bins, plugin_recover_boot_app0,
+};
 use open_api::{open_api_configure, open_api_set_transport, open_api_status, OpenApiServer};
 use companion_mgr::{
     companion_elevate_sensors, companion_logs, companion_register_sensors_task, companion_start,
@@ -68,6 +77,8 @@ pub fn run() {
             let comp_mgr = Arc::new(CompanionManager::load(&handle));
             let prefs_store = Arc::new(PrefsStore::load(&handle));
             let card_store = Arc::new(CardPluginStore::load(&handle));
+            let local_plugins = Arc::new(LocalCardPluginManager::new());
+            let cloud_state = Arc::new(CloudSyncState::new());
             let open_api_srv = Arc::new(OpenApiServer::new(usb_mgr.clone()));
             let _ = open_api_srv.start_with_runtime(41740);
 
@@ -75,6 +86,8 @@ pub fn run() {
             app.manage(comp_mgr.clone());
             app.manage(prefs_store.clone());
             app.manage(card_store);
+            app.manage(local_plugins);
+            app.manage(cloud_state);
             app.manage(open_api_srv);
 
             // Build native Windows system tray menu
@@ -189,11 +202,16 @@ pub fn run() {
             vfd_upload_file,
             city_search,
             discover_vfd_devices,
+            earth_clouds_sync,
+            earth_clouds_status,
             flash_list_bundled,
             flash_inspect_bin,
             flash_inspect_bytes,
             flash_start_usb,
             flash_start_usb_bytes,
+            plugin_list_local_bins,
+            plugin_flash_ota1_usb,
+            plugin_recover_boot_app0,
             open_api_status,
             open_api_configure,
             open_api_set_transport,
@@ -206,6 +224,11 @@ pub fn run() {
             card_plugins_list,
             card_plugins_save,
             card_plugins_run,
+            list_card_plugins,
+            set_card_plugin_enabled,
+            set_card_plugin_slot,
+            run_card_plugin_now,
+            open_card_plugins_dir,
             get_desktop_prefs,
             set_desktop_prefs,
         ])

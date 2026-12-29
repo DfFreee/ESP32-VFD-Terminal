@@ -1,11 +1,16 @@
 use chrono::{Local, NaiveDate};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 /// 6 built-in data source plugin templates for Briefing 05/06 summary slots (S1..S4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,12 +141,12 @@ impl CardPluginStore {
     }
 }
 
-/// Resolves a dot-path like `data.balance` or `items.0.price` inside a serde_json::Value.
+/// Resolves a dot-path like `data.balance`, `items.0.price`, or numeric object key `data.0`.
 pub fn extract_json_path<'a>(root: &'a serde_json::Value, dot_path: &str) -> Option<&'a serde_json::Value> {
     let mut cur = root;
     for seg in dot_path.trim().split('.').filter(|s| !s.is_empty()) {
         if let Ok(idx) = seg.parse::<usize>() {
-            cur = cur.get(idx)?;
+            cur = cur.get(idx).or_else(|| cur.get(seg))?;
         } else {
             cur = cur.get(seg)?;
         }
@@ -204,6 +209,7 @@ fn read_pc_metric(metric_key: &str) -> (String, String, String) {
             {
                 let out = std::process::Command::new("powershell")
                     .args(["-NoProfile", "-Command", "[math]::Round((Get-PSDrive C).Free/1GB,1)"])
+                    .creation_flags(0x08000000)
                     .output()
                     .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -221,6 +227,7 @@ fn read_pc_metric(metric_key: &str) -> (String, String, String) {
             {
                 let out = std::process::Command::new("powershell")
                     .args(["-NoProfile", "-Command", "[math]::Round((Get-PSDrive D).Free/1GB,1)"])
+                    .creation_flags(0x08000000)
                     .output()
                     .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -252,7 +259,10 @@ pub async fn evaluate_card_template(cfg: &CardTemplateConfig) -> Result<(String,
             Ok((t, v, s, "离线计算".into()))
         }
         "pc_metric" => {
-            let (t, v, s) = read_pc_metric(&cfg.param1);
+            let key = cfg.param1.clone();
+            let (t, v, s) = tokio::task::spawn_blocking(move || read_pc_metric(&key))
+                .await
+                .unwrap_or_else(|_| ("本机指标".into(), "--".into(), "读取异常".into()));
             let title = if cfg.title.trim().is_empty() { t } else { cfg.title.trim().to_string() };
             Ok((title, v, s, "本机实时".into()))
         }
@@ -291,7 +301,17 @@ pub async fn evaluate_card_template(cfg: &CardTemplateConfig) -> Result<(String,
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err("URL 必须以 http:// 或 https:// 开头".into());
             }
-            let j: serde_json::Value = client.get(url).send().await.map_err(|e| format!("抓取失败: {e}"))?.json().await.map_err(|e| format!("响应非合法 JSON: {e}"))?;
+            let resp = client.get(url).send().await.map_err(|e| format!("抓取失败: {e}"))?;
+            if let Some(cl) = resp.content_length() {
+                if cl > 512 * 1024 {
+                    return Err("响应体超出 512KB 安全上限".into());
+                }
+            }
+            let raw = resp.bytes().await.map_err(|e| format!("读取响应失败: {e}"))?;
+            if raw.len() > 512 * 1024 {
+                return Err("响应体超出 512KB 安全上限".into());
+            }
+            let j: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| format!("响应非合法 JSON: {e}"))?;
             let raw_val = if cfg.param2.trim().is_empty() {
                 j.to_string()
             } else {
@@ -356,6 +376,474 @@ pub async fn card_plugins_run(
     }
 }
 
+// ============================================================================
+// #V12-A: Directory-based Local Card Plugins (plugins/cards/*.json)
+//   - Supports declarative zero-code "http_json" (dot-path extract + {{var}} template)
+//     and safe single-file "script" (node/python/py/powershell, no path traversal,
+//     CREATE_NO_WINDOW + 8s timeout, parses last JSON line from stdout).
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginTemplateFields {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub badge: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub sub: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCardPluginManifest {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type")]
+    pub plugin_type: String, // "http_json" | "script"
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub slot: u8, // 0..3 -> S1..S4
+    #[serde(default = "default_interval_sec")]
+    pub interval_sec: u64,
+    // http_json fields
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub extract: HashMap<String, String>,
+    #[serde(default)]
+    pub template: PluginTemplateFields,
+    // script fields
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub script: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+fn default_interval_sec() -> u64 {
+    300
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalCardPluginView {
+    pub manifest: LocalCardPluginManifest,
+    pub file_name: String,
+    pub last_run_at: String,
+    pub last_ok: bool,
+    pub last_msg: String,
+    pub preview: Option<PluginTemplateFields>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PluginRuntimeState {
+    last_run_at: String,
+    last_ok: bool,
+    last_msg: String,
+    preview: Option<PluginTemplateFields>,
+}
+
+pub struct LocalCardPluginManager {
+    dir: PathBuf,
+    states: Mutex<HashMap<String, PluginRuntimeState>>,
+}
+
+impl LocalCardPluginManager {
+    pub fn resolve_dir() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                let p = parent.join("plugins").join("cards");
+                if p.exists() {
+                    return p;
+                }
+                // Create next to portable exe if running from portable folder
+                if parent.join("resources").exists() {
+                    let _ = fs::create_dir_all(&p);
+                    return p;
+                }
+            }
+        }
+        let dev = PathBuf::from("plugins").join("cards");
+        if dev.exists() {
+            return dev;
+        }
+        let studio_dev = PathBuf::from("..").join("plugins").join("cards");
+        if studio_dev.exists() {
+            return studio_dev;
+        }
+        let _ = fs::create_dir_all(&dev);
+        dev
+    }
+
+    pub fn new() -> Self {
+        Self {
+            dir: Self::resolve_dir(),
+            states: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn scan_files(&self) -> Vec<(PathBuf, String, LocalCardPluginManifest)> {
+        let mut out = Vec::new();
+        let Ok(rd) = fs::read_dir(&self.dir) else {
+            return out;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
+            if let Ok(mut m) = serde_json::from_str::<LocalCardPluginManifest>(&text) {
+                if m.slot > 3 {
+                    m.slot = 0;
+                }
+                if m.interval_sec < 10 {
+                    m.interval_sec = 10;
+                }
+                let fname = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push((p, fname, m));
+            }
+        }
+        out.sort_by(|a, b| a.2.slot.cmp(&b.2.slot).then_with(|| a.1.cmp(&b.1)));
+        out
+    }
+
+    pub fn list(&self) -> Vec<LocalCardPluginView> {
+        let files = self.scan_files();
+        let st = self.states.lock().ok();
+        files
+            .into_iter()
+            .map(|(_, file_name, manifest)| {
+                let rs = st
+                    .as_ref()
+                    .and_then(|m| m.get(&manifest.id))
+                    .cloned()
+                    .unwrap_or_default();
+                LocalCardPluginView {
+                    manifest,
+                    file_name,
+                    last_run_at: rs.last_run_at,
+                    last_ok: rs.last_ok,
+                    last_msg: rs.last_msg,
+                    preview: rs.preview,
+                }
+            })
+            .collect()
+    }
+
+    fn update_manifest_file<F>(&self, id: &str, f: F) -> Result<Vec<LocalCardPluginView>, String>
+    where
+        F: FnOnce(&mut LocalCardPluginManifest),
+    {
+        for (path, _, mut m) in self.scan_files() {
+            if m.id == id {
+                f(&mut m);
+                let json = serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?;
+                fs::write(&path, json).map_err(|e| e.to_string())?;
+                return Ok(self.list());
+            }
+        }
+        Err(format!("未找到插件: {id}"))
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<Vec<LocalCardPluginView>, String> {
+        self.update_manifest_file(id, |m| m.enabled = enabled)
+    }
+
+    pub fn set_slot(&self, id: &str, slot: u8) -> Result<Vec<LocalCardPluginView>, String> {
+        if slot > 3 {
+            return Err("slot must be 0..3".to_string());
+        }
+        self.update_manifest_file(id, |m| m.slot = slot)
+    }
+
+    pub fn record_result(&self, id: &str, ok: bool, msg: String, preview: Option<PluginTemplateFields>) {
+        if let Ok(mut g) = self.states.lock() {
+            g.insert(
+                id.to_string(),
+                PluginRuntimeState {
+                    last_run_at: Local::now().format("%H:%M:%S").to_string(),
+                    last_ok: ok,
+                    last_msg: msg,
+                    preview,
+                },
+            );
+        }
+    }
+}
+
+pub fn render_plugin_template(tpl: &str, vars: &HashMap<String, String>) -> String {
+    let mut out = tpl.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("{{{{{k}}}}}"), v);
+    }
+    out
+}
+
+pub fn is_safe_plugin_script_name(script: &str) -> bool {
+    let s = script.trim();
+    if s.is_empty()
+        || s == "."
+        || s.contains('\0')
+        || s.contains("..")
+        || s.contains('/')
+        || s.contains('\\')
+        || s.contains(':')
+    {
+        return false;
+    }
+    true
+}
+
+pub fn is_allowed_script_cmd(cmd: &str) -> bool {
+    matches!(cmd.trim().to_ascii_lowercase().as_str(), "node" | "python" | "py" | "powershell")
+}
+
+fn json_val_to_compact_string(v: Option<&serde_json::Value>) -> String {
+    match v {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn parse_last_json_card(stdout: &str) -> Result<PluginTemplateFields, String> {
+    let line = stdout
+        .lines()
+        .map(str::trim)
+        .rev()
+        .find(|l| l.starts_with('{') && l.ends_with('}'))
+        .ok_or_else(|| "脚本输出末尾未找到合法 JSON 行".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("JSON 解析失败: {e}"))?;
+    Ok(PluginTemplateFields {
+        title: json_val_to_compact_string(v.get("title")),
+        badge: json_val_to_compact_string(v.get("badge")),
+        value: json_val_to_compact_string(v.get("value")),
+        sub: json_val_to_compact_string(v.get("sub")),
+    })
+}
+
+pub async fn run_local_plugin_manifest(
+    m: &LocalCardPluginManifest,
+    plugins_dir: &Path,
+) -> Result<PluginTemplateFields, String> {
+    match m.plugin_type.as_str() {
+        "http_json" => {
+            let url = m.url.trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("URL 必须以 http:// 或 https:// 开头".into());
+            }
+            let client = Client::builder()
+                .timeout(Duration::from_secs(7))
+                .user_agent("GP1247AI-Studio/1.2")
+                .build()
+                .map_err(|e| e.to_string())?;
+            let mut req = client.get(url);
+            for (k, v) in &m.headers {
+                req = req.header(k.as_str(), v.as_str());
+            }
+            let resp = req.send().await.map_err(|e| format!("请求失败: {e}"))?;
+            if let Some(cl) = resp.content_length() {
+                if cl > 512 * 1024 {
+                    return Err("响应体超出 512KB 安全上限".into());
+                }
+            }
+            let raw = resp.bytes().await.map_err(|e| format!("读取响应失败: {e}"))?;
+            if raw.len() > 512 * 1024 {
+                return Err("响应体超出 512KB 安全上限".into());
+            }
+            let j: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| format!("非合法 JSON 响应: {e}"))?;
+            let mut vars = HashMap::new();
+            for (var_name, path) in &m.extract {
+                if let Some(node) = extract_json_path(&j, path) {
+                    let s = match node {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    vars.insert(var_name.clone(), s);
+                }
+            }
+            Ok(PluginTemplateFields {
+                title: render_plugin_template(&m.template.title, &vars),
+                badge: render_plugin_template(&m.template.badge, &vars),
+                value: render_plugin_template(&m.template.value, &vars),
+                sub: render_plugin_template(&m.template.sub, &vars),
+            })
+        }
+        "script" => {
+            if !is_allowed_script_cmd(&m.command) {
+                return Err(format!("命令不在白名单内: {}", m.command));
+            }
+            if !is_safe_plugin_script_name(&m.script) {
+                return Err("脚本名非法（仅允许 plugins/cards/ 内单文件名，禁止路径穿越）".into());
+            }
+            let script_path = plugins_dir.join(m.script.trim());
+            if !script_path.is_file() {
+                return Err(format!("脚本不存在或非普通文件: {}", m.script));
+            }
+            let canon_dir = fs::canonicalize(plugins_dir)
+                .map_err(|e| format!("无法解析插件目录路径: {e}"))?;
+            let canon_script = fs::canonicalize(&script_path)
+                .map_err(|e| format!("无法解析脚本路径: {e}"))?;
+            if !canon_script.starts_with(&canon_dir) {
+                return Err("检测到越界软链脚本，已拒绝执行".into());
+            }
+            let cmd_name = m.command.trim().to_string();
+            let args = m.args.clone();
+            let cwd = canon_dir;
+            let script_abs = canon_script.to_string_lossy().to_string();
+            let join = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let mut cmd = std::process::Command::new(&cmd_name);
+                if cmd_name.eq_ignore_ascii_case("powershell") {
+                    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script_abs]);
+                } else {
+                    cmd.arg(&script_abs);
+                }
+                for a in &args {
+                    cmd.arg(a);
+                }
+                cmd.current_dir(&cwd)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                #[cfg(windows)]
+                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                let mut child = cmd.spawn().map_err(|e| format!("启动脚本失败: {e}"))?;
+                // Drain stdout/stderr concurrently with 64KB cap to prevent Windows 4KB pipe deadlocks
+                let stdout_pipe = child.stdout.take();
+                let stderr_pipe = child.stderr.take();
+                let out_handle = std::thread::spawn(move || -> Vec<u8> {
+                    let mut buf = Vec::new();
+                    if let Some(p) = stdout_pipe {
+                        let _ = p.take(64 * 1024).read_to_end(&mut buf);
+                    }
+                    buf
+                });
+                let err_handle = std::thread::spawn(move || -> Vec<u8> {
+                    let mut buf = Vec::new();
+                    if let Some(p) = stderr_pipe {
+                        let _ = p.take(64 * 1024).read_to_end(&mut buf);
+                    }
+                    buf
+                });
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                let status = loop {
+                    match child.try_wait() {
+                        Ok(Some(st)) => break st,
+                        Ok(None) => {
+                            if std::time::Instant::now() >= deadline {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                let _ = out_handle.join();
+                                let _ = err_handle.join();
+                                return Err("脚本执行超时 (8s)".into());
+                            }
+                            std::thread::sleep(Duration::from_millis(40));
+                        }
+                        Err(e) => {
+                            let _ = out_handle.join();
+                            let _ = err_handle.join();
+                            return Err(format!("脚本等待失败: {e}"));
+                        }
+                    }
+                };
+                let out_bytes = out_handle.join().unwrap_or_default();
+                let err_bytes = err_handle.join().unwrap_or_default();
+                if !status.success() {
+                    let err_s = String::from_utf8_lossy(&err_bytes);
+                    return Err(format!("脚本退出码异常: {}", err_s.trim()));
+                }
+                Ok(String::from_utf8_lossy(&out_bytes).to_string())
+            });
+            let stdout = join.await.map_err(|e| e.to_string())??;
+            parse_last_json_card(&stdout)
+        }
+        other => Err(format!("不支持的插件类型: {other}")),
+    }
+}
+
+#[tauri::command]
+pub fn list_card_plugins(mgr: State<'_, Arc<LocalCardPluginManager>>) -> Vec<LocalCardPluginView> {
+    mgr.list()
+}
+
+#[tauri::command]
+pub fn set_card_plugin_enabled(
+    id: String,
+    enabled: bool,
+    mgr: State<'_, Arc<LocalCardPluginManager>>,
+) -> Result<Vec<LocalCardPluginView>, String> {
+    mgr.set_enabled(&id, enabled)
+}
+
+#[tauri::command]
+pub fn set_card_plugin_slot(
+    id: String,
+    slot: u8,
+    mgr: State<'_, Arc<LocalCardPluginManager>>,
+) -> Result<Vec<LocalCardPluginView>, String> {
+    mgr.set_slot(&id, slot)
+}
+
+#[tauri::command]
+pub async fn run_card_plugin_now(
+    id: String,
+    mgr: State<'_, Arc<LocalCardPluginManager>>,
+) -> Result<LocalCardPluginView, String> {
+    let manifest = mgr
+        .scan_files()
+        .into_iter()
+        .find(|(_, _, m)| m.id == id)
+        .map(|(_, _, m)| m)
+        .ok_or_else(|| format!("未找到插件: {id}"))?;
+    let dir = mgr.dir().to_path_buf();
+    match run_local_plugin_manifest(&manifest, &dir).await {
+        Ok(fields) => {
+            mgr.record_result(&id, true, "执行成功".into(), Some(fields));
+        }
+        Err(err) => {
+            mgr.record_result(&id, false, err, None);
+        }
+    }
+    mgr.list()
+        .into_iter()
+        .find(|v| v.manifest.id == id)
+        .ok_or_else(|| format!("插件状态读取失败: {id}"))
+}
+
+#[tauri::command]
+pub fn open_card_plugins_dir(mgr: State<'_, Arc<LocalCardPluginManager>>) -> Result<String, String> {
+    let dir = mgr.dir().to_path_buf();
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(dir.to_string_lossy().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +867,33 @@ mod tests {
         assert_eq!(v0, "就是今天");
         let (_, vp, _) = compute_countdown("过去", "2026-12-20", today).unwrap();
         assert_eq!(vp, "已过 6 天");
+    }
+
+    #[test]
+    fn local_plugin_template_and_security_guards() {
+        let mut vars = HashMap::new();
+        vars.insert("stars".into(), "42".into());
+        vars.insert("forks".into(), "7".into());
+        assert_eq!(render_plugin_template("{{stars}} ★", &vars), "42 ★");
+        assert_eq!(render_plugin_template("Fork {{forks}}", &vars), "Fork 7");
+
+        assert!(is_safe_plugin_script_name("countdown_demo.mjs"));
+        assert!(!is_safe_plugin_script_name("."));
+        assert!(!is_safe_plugin_script_name("bad\0name.mjs"));
+        assert!(!is_safe_plugin_script_name("../evil.mjs"));
+        assert!(!is_safe_plugin_script_name("sub/script.py"));
+        assert!(!is_safe_plugin_script_name("C:\\Windows\\system32\\cmd.exe"));
+        assert!(is_allowed_script_cmd("node"));
+        assert!(is_allowed_script_cmd("python"));
+        assert!(!is_allowed_script_cmd("cmd"));
+
+        let parsed = parse_last_json_card("debug line\n{\"title\":\"T\",\"badge\":12,\"value\":42,\"sub\":true}\n").unwrap();
+        assert_eq!(parsed.title, "T");
+        assert_eq!(parsed.badge, "12");
+        assert_eq!(parsed.value, "42");
+        assert_eq!(parsed.sub, "true");
+
+        let obj_num_key: serde_json::Value = serde_json::from_str(r#"{"m":{"0":"zero"}}"#).unwrap();
+        assert_eq!(extract_json_path(&obj_num_key, "m.0").and_then(|x| x.as_str()), Some("zero"));
     }
 }

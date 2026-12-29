@@ -88,6 +88,12 @@ struct PortalCallbacks {
     // FW-17C: dual-UI theme hot switch (animation + NVS persist) + 2.0s Rhine boot intro preview (no NVS write)
     std::function<void(uint8_t)> switchUiTheme;
     std::function<void()> playBootIntro;
+    // #FW-39: runtime-only weather FX preview (zero NVS writes!)
+    std::function<void(const char*)> setWxDemo;
+    std::function<const char*()> getWxDemoKey;
+    // #FW-42: runtime-only neon cold-start + EMP pulse triggers (zero NVS writes!)
+    std::function<void()> playColdStart;
+    std::function<void()> triggerEmp;
 };
 
 class WebPortal {
@@ -108,6 +114,7 @@ void pumpHttp() { server_.handleClientFast(); }
     bool hasWsClients() const { return wsMirror_.hasActiveClients(); }
     uint8_t wsClientCount() const { return wsMirror_.activeClientCount(); }
     void pushWsMirrorNow(uint32_t nowMs) { wsMirror_.pushIfChanged(vfd_, nowMs); }
+    void broadcastWsText(const char* text, uint32_t nowMs) { wsMirror_.broadcastText(text, nowMs); }
     // #STUDIO-02: native USB-CDC 60FPS bridge helpers
     bool hasUsbMirror() const { return usbBridge_.isMirrorEnabled(); }
     void pushUsbMirrorNow(uint32_t nowMs) { usbBridge_.pushIfChanged(vfd_, nowMs); }
@@ -137,6 +144,7 @@ private:
     void handleTime();
     void handleWeather();
     void handleWxSearch();
+    void handleWxDemo();
     // FW-10: native Bilibili follower HTTPS low-frequency task
     void handleBili();
     void handleBiliRefresh();

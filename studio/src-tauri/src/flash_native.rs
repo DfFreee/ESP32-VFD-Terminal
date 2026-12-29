@@ -607,6 +607,200 @@ pub fn flash_start_usb(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalPluginBinInfo {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub sha16: String,
+    pub project_name: String,
+    pub version: String,
+    pub valid: bool,
+}
+
+fn resolve_ota_plugins_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let p = parent.join("plugins").join("ota_apps");
+            if p.exists() {
+                return p;
+            }
+            if parent.join("resources").exists() {
+                let _ = fs::create_dir_all(&p);
+                return p;
+            }
+        }
+    }
+    let dev = PathBuf::from("plugins").join("ota_apps");
+    if dev.exists() {
+        return dev;
+    }
+    PathBuf::from("..").join("firmware_plugins").join("life_gray4").join("release")
+}
+
+fn read_esp_app_desc(data: &[u8]) -> (String, String) {
+    if data.len() < 0x70 || data[0] != 0xE9 {
+        return (String::new(), String::new());
+    }
+    let magic = u32::from_le_bytes([data[0x20], data[0x21], data[0x22], data[0x23]]);
+    if magic != 0xABCD_5432 {
+        return (String::new(), String::new());
+    }
+    let cstr = |s: &[u8]| {
+        let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+        String::from_utf8_lossy(&s[..end]).trim().to_string()
+    };
+    (cstr(&data[0x50..0x70]), cstr(&data[0x30..0x50]))
+}
+
+#[tauri::command]
+pub fn plugin_list_local_bins() -> Vec<LocalPluginBinInfo> {
+    let dir = resolve_ota_plugins_dir();
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("bin")) != Some(true) {
+            continue;
+        }
+        let Ok(data) = fs::read(&p) else { continue };
+        let valid = data.len() > 256 && data.len() <= 0x400000 && data[0] == 0xE9;
+        let (project_name, version) = read_esp_app_desc(&data);
+        out.push(LocalPluginBinInfo {
+            name: p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+            path: p.to_string_lossy().to_string(),
+            size_bytes: data.len() as u64,
+            sha16: sha256_prefix16(&data),
+            project_name,
+            version,
+            valid,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+#[tauri::command]
+pub fn plugin_flash_ota1_usb(
+    port: String,
+    path: String,
+    app: AppHandle,
+    usb: State<'_, Arc<UsbManager>>,
+) -> Result<(), String> {
+    if FLASH_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("正在烧录中，请等待当前任务完成".into());
+    }
+    let port = port.trim().to_string();
+    let path_buf = PathBuf::from(path.trim());
+    let meta_len = match fs::metadata(&path_buf) {
+        Ok(m) => m.len(),
+        Err(e) => {
+            FLASH_BUSY.store(false, Ordering::SeqCst);
+            return Err(format!("读取插件文件元数据失败: {e}"));
+        }
+    };
+    if meta_len == 0 || meta_len > 0x400000 {
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+        return Err("非法插件镜像大小（必须大于 0 且不超过 4 MB）".into());
+    }
+    let data = match fs::read(&path_buf) {
+        Ok(d) => d,
+        Err(e) => {
+            FLASH_BUSY.store(false, Ordering::SeqCst);
+            return Err(format!("读取插件文件失败: {e}"));
+        }
+    };
+    if data.is_empty() || data.len() > 0x400000 || data[0] != 0xE9 {
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+        return Err("非法插件镜像（必须以 0xE9 开头且不超过 4 MB）".into());
+    }
+    let Some(flasher_dir) = resolve_flasher_dir() else {
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+        return Err("未找到 esptool.exe，请检查 resources/flasher 目录".into());
+    };
+    let esptool = flasher_dir.join("esptool.exe");
+    usb.disconnect();
+
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(250));
+        emit_prog(&app, "preparing", 4, "正在写入 ota_1 独立插件槽 (0x410000)，绝不动主固件与 NVS...", None);
+        let args = vec![
+            "--chip".into(), "esp32s3".into(),
+            "--port".into(), port,
+            "--baud".into(), "921600".into(),
+            "--before".into(), "default-reset".into(),
+            "--after".into(), "hard-reset".into(),
+            "write-flash".into(), "-z".into(),
+            "0x410000".into(),
+            path_buf.to_string_lossy().to_string(),
+        ];
+        let res = run_esptool_stream(&esptool, &args, &app, "writing", 10, 98);
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+        match res {
+            Ok(()) => emit_prog(&app, "done", 100, "插件已写入 ota_1 (0x410000) 并重启回到主固件！", Some("PLUGIN_OTA1_OK".into())),
+            Err(e) => emit_prog(&app, "error", 0, &e, Some(format!("PLUGIN_OTA1_ERR: {e}"))),
+        }
+    });
+    Ok(())
+}
+
+/// Safety Layer 3: 1-second rescue — flashes ONLY 8 KB boot_app0.bin at 0xE000 to restore app0 boot!
+#[tauri::command]
+pub fn plugin_recover_boot_app0(
+    port: String,
+    app: AppHandle,
+    usb: State<'_, Arc<UsbManager>>,
+) -> Result<(), String> {
+    if FLASH_BUSY.swap(true, Ordering::SeqCst) {
+        return Err("正在烧录中，请等待当前任务完成".into());
+    }
+    let Some(flasher_dir) = resolve_flasher_dir() else {
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+        return Err("未找到 esptool.exe，请检查 resources/flasher 目录".into());
+    };
+    let esptool = flasher_dir.join("esptool.exe");
+    let full_path = flasher_dir.join("VFD_Terminal_V4.0_GP1247AI_N16R8_full.bin");
+    let mut boot_app0 = vec![0xFFu8; 0x2000];
+    if let Ok(full) = fs::read(&full_path) {
+        if full.len() >= 0x10000 {
+            boot_app0.copy_from_slice(&full[0xE000..0x10000]);
+        }
+    }
+    let tmp_path = std::env::temp_dir().join("gp1247_recover_boot_app0.bin");
+    if let Err(e) = fs::write(&tmp_path, &boot_app0) {
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+        return Err(format!("创建恢复文件失败: {e}"));
+    }
+    usb.disconnect();
+    let port = port.trim().to_string();
+
+    thread::spawn(move || {
+        thread::sleep(std::time::Duration::from_millis(250));
+        emit_prog(&app, "preparing", 10, "正在执行 1 秒救砖：仅写 8KB 0xE000 boot_app0.bin...", None);
+        let args = vec![
+            "--chip".into(), "esp32s3".into(),
+            "--port".into(), port,
+            "--baud".into(), "921600".into(),
+            "--before".into(), "default-reset".into(),
+            "--after".into(), "hard-reset".into(),
+            "write-flash".into(),
+            "0xE000".into(),
+            tmp_path.to_string_lossy().to_string(),
+        ];
+        let res = run_esptool_stream(&esptool, &args, &app, "writing", 20, 98);
+        let _ = fs::remove_file(&tmp_path);
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+        match res {
+            Ok(()) => emit_prog(&app, "done", 100, "已恢复主固件引导 (app0)，设备正在重启！", Some("RECOVER_APP0_OK".into())),
+            Err(e) => emit_prog(&app, "error", 0, &e, Some(format!("RECOVER_APP0_ERR: {e}"))),
+        }
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

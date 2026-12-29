@@ -1,9 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  VFD_FB2_BYTES,
   VFD_FB_BYTES,
+  VFD_GRAY4_PALETTE_U32,
   VFD_HEIGHT,
   VFD_WIDTH,
+  VM_FLAG_DIFF,
+  VM_FLAG_GRAY2,
   VM_HEADER_BYTES,
   VM_MAGIC_0,
   VM_MAGIC_1,
@@ -247,5 +251,76 @@ describe('GP1247AI MSB-top 8-row band blitter', () => {
     assert.equal(px(6, 56), OFF);
     assert.equal(px(7, 62), OFF);
     assert.equal(u32.length, VFD_WIDTH * VFD_HEIGHT);
+  });
+});
+
+describe('VM_FLAG_GRAY2 2-bit true 4-level grayscale protocol (#FW-36 / #STUDIO-06)', () => {
+  it('roundtrips full 4048B & XOR-RLE diff frames, switches cleanly with 1-bit, and blits 4 phosphor levels', () => {
+    const f0 = new Uint8Array(VFD_FB2_BYTES);
+    // Band 0, x=0..3: set pixels to L0(0), L1(1), L2(2), L3(3) at row y=0 (bit 7 = 0x80)
+    // x=0: MSB=0, LSB=0 -> L0
+    // x=1: MSB=0, LSB=1 -> L1
+    f0[VFD_FB_BYTES + 1] = 0x80;
+    // x=2: MSB=1, LSB=0 -> L2
+    f0[2] = 0x80;
+    // x=3: MSB=1, LSB=1 -> L3
+    f0[3] = 0x80;
+    f0[VFD_FB_BYTES + 3] = 0x80;
+
+    const f1 = new Uint8Array(f0);
+    // Change x=10 row y=2 (bit 5 = 0x20) to L2 and x=11 row y=62 (band 7 bit 1 = 0x02) to L1
+    f1[10] = 0x20;
+    f1[VFD_FB_BYTES + 7 * VFD_WIDTH + 11] = 0x02;
+
+    const dec = new VmStreamDecoder();
+    const pkt0 = buildVmPacket(f0, 200, null, 0, true);
+    assert.equal(pkt0[2], VM_FLAG_GRAY2);
+    assert.equal(pkt0.byteLength, VM_HEADER_BYTES + VFD_FB2_BYTES);
+
+    const d0 = dec.applyPacket(pkt0);
+    assert.ok(d0 !== null);
+    assert.equal(d0.isGray2, true);
+    assert.equal(d0.flags, VM_FLAG_GRAY2);
+
+    const pkt1 = buildVmPacket(f1, 201, f0, 16, true);
+    assert.equal(pkt1[2], VM_FLAG_GRAY2 | VM_FLAG_DIFF);
+    assert.ok(pkt1.byteLength < 100, `expected tiny 2-bit XOR-RLE diff, got ${pkt1.byteLength}B`);
+
+    const d1 = dec.applyPacket(pkt1);
+    assert.ok(d1 !== null);
+    assert.equal(d1.isGray2, true);
+    assert.deepEqual(dec.framebuffer, f1);
+
+    // Check 4-level phosphor palette blitting
+    const u32 = new Uint32Array(VFD_WIDTH * VFD_HEIGHT);
+    blitFramebufferToU32(dec.framebuffer, u32, 0xffdeff62, 0xff0a1006, true);
+    const px = (x: number, y: number) => u32[y * VFD_WIDTH + x];
+    assert.equal(px(0, 0), VFD_GRAY4_PALETTE_U32[0]); // #04100d
+    assert.equal(px(1, 0), VFD_GRAY4_PALETTE_U32[1]); // #135847
+    assert.equal(px(2, 0), VFD_GRAY4_PALETTE_U32[2]); // #26a686
+    assert.equal(px(3, 0), VFD_GRAY4_PALETTE_U32[3]); // #3cf2c2
+    assert.equal(px(10, 2), VFD_GRAY4_PALETTE_U32[2]);
+    assert.equal(px(11, 62), VFD_GRAY4_PALETTE_U32[1]);
+
+    // Check toGrayLevels helper
+    const levels = dec.toGrayLevels();
+    assert.equal(levels[0], 0);
+    assert.equal(levels[1], 1);
+    assert.equal(levels[2], 2);
+    assert.equal(levels[3], 3);
+    assert.equal(levels[2 * VFD_WIDTH + 10], 2);
+    assert.equal(levels[62 * VFD_WIDTH + 11], 1);
+
+    // Reject 1-bit diff while in gray2 mode; accept clean switch back to 1-bit full frame
+    const monoFull = new Uint8Array(VFD_FB_BYTES);
+    monoFull[5] = 0x80;
+    const monoDiff = buildVmPacket(monoFull, 202, new Uint8Array(VFD_FB_BYTES), 16, false);
+    assert.equal(dec.applyPacket(monoDiff), null);
+
+    const monoBase = buildVmPacket(monoFull, 203, null, 16, false);
+    const d2 = dec.applyPacket(monoBase);
+    assert.ok(d2 !== null);
+    assert.equal(d2.isGray2, false);
+    assert.equal(dec.framebuffer.length, VFD_FB_BYTES);
   });
 });

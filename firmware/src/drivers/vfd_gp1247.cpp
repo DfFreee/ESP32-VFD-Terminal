@@ -9,6 +9,7 @@
 static volatile uint32_t gVfdIntEdges = 0;
 static volatile uint32_t gVfdIntRejected = 0;
 static volatile uint32_t gVfdIntLastUs = 0;
+static TaskHandle_t      gVfdBamNotifyTask = nullptr;
 static constexpr uint32_t INT_DEBOUNCE_US = 1500U;
 static constexpr float    INT_NOISE_HZ_THRESH = 450.0f;
 
@@ -20,6 +21,11 @@ static void IRAM_ATTR vfdIntIsr() {
     }
     gVfdIntLastUs = nowUs;
     gVfdIntEdges = gVfdIntEdges + 1U;
+    if (gVfdBamNotifyTask != nullptr) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(gVfdBamNotifyTask, &woken);
+        if (woken == pdTRUE) portYIELD_FROM_ISR();
+    }
 }
 
 uint32_t VfdGp1247::intEdgeCount() const {
@@ -53,12 +59,31 @@ bool VfdGp1247::begin() {
 
     memset(fb_, 0, sizeof(fb_));
     memset(prev_, 0, sizeof(prev_));
+    memset(fbLsb_, 0, sizeof(fbLsb_));
+    memset(prevLsb_, 0, sizeof(prevLsb_));
     memset(tx_, 0, sizeof(tx_));
+    memset(txLsb_, 0, sizeof(txLsb_));
     forceFull_ = true;
     powered_ = false;          // safe: panel stays unpowered until powerOn()
     invert_ = false;
     bamLabMode_ = false;
+    grayActive_ = false;
+    pendingMsb_ = false;
+    pendingLsb_ = false;
+    bamTaskInSpi_ = false;
+    bamSlot_ = 0;
+    bamWindowStartMs_ = millis();
+    bamFrames_ = 0;
+    bamHz_ = 0.0f;
     curPageY_ = 0;
+
+    // FW-35: dedicated high-priority BAM flipper task on Core 1 (0xC0 dual-page window flip).
+    // Uses ~12 us SPI per VFD_INT (224 Hz -> 74.7 Hz true 4-level grayscale, 0.27% bus load).
+    if (bamTaskHandle_ == nullptr) {
+        xTaskCreatePinnedToCore(bamTaskTrampoline, "vfd_bam", 3072, this,
+                                configMAX_PRIORITIES - 3, &bamTaskHandle_, 1);
+        gVfdBamNotifyTask = bamTaskHandle_;
+    }
     lastSentBri_ = 0xFFFF;
     rawGate_ = true;
     targetBrightness_ = 0;
@@ -78,7 +103,10 @@ bool VfdGp1247::begin() {
     intHzStartMs_ = millis();
     intHz_ = 0.0f;
     intNoise_ = false;
-    intDetached_ = false;
+    if (intDetached_) {
+        attachInterrupt(digitalPinToInterrupt(BoardPins::VFD_INT), vfdIntIsr, RISING);
+        intDetached_ = false;
+    }
     intNextProbeMs_ = 0;
     intTimeouts_ = 0;
     intConsecTimeouts_ = 0;
@@ -170,9 +198,18 @@ void VfdGp1247::hardwareInit() {
     intEdgesAtWindow_ = gVfdIntEdges;
     intRejectedAtWindow_ = gVfdIntRejected;
     intHzStartMs_ = millis();
-    intHz_ = 0.0f;
+    // #FW-41: preserve already-verified >=120Hz VFD_INT across sleep/wake so 4-level BAM
+    // resumes at frame 0 (0ms delay!) instead of dropping to 1-bit for a 1000ms re-probe window.
+    if (intVerifiedHigh_ && !intNoise_ && lastVerifiedIntHz_ >= 120.0f) {
+        intHz_ = lastVerifiedIntHz_;
+    } else {
+        intHz_ = 0.0f;
+    }
     intNoise_ = false;
-    intDetached_ = false;
+    if (intDetached_) {
+        attachInterrupt(digitalPinToInterrupt(BoardPins::VFD_INT), vfdIntIsr, RISING);
+        intDetached_ = false;
+    }
     intNextProbeMs_ = 0;
     intConsecTimeouts_ = 0;
     intLastEdgeSeen_ = gVfdIntEdges;
@@ -217,7 +254,82 @@ bool VfdGp1247::powerOn() {
     return true;
 }
 
+void VfdGp1247::setGrayMode(bool on) {
+    if (grayMode_ == on) return;
+    grayMode_ = on;
+    if (!on) {
+        grayActive_ = false;
+        bamHz_ = 0.0f;
+        forceFull_ = true;
+    } else {
+        forceFull_ = true;
+    }
+}
+
+void VfdGp1247::bamTaskTrampoline(void* arg) {
+    static_cast<VfdGp1247*>(arg)->bamTaskLoop();
+}
+
+void VfdGp1247::bamTaskLoop() {
+    // GP1247AI spec v3 (pp.9, 14, 16): 253x128 dot RAM supports two full 253x64 pages!
+    //   Bank A (Y=0)  = LSB bitplane (weight 1/3 -> 33.3%)
+    //   Bank B (Y=64) = MSB bitplane (weight 2/3 -> 66.7%)
+    // 3-slot BAM cycle @ VFD_INT=224 Hz -> 74.7 Hz zero-flicker true 4-level grayscale:
+    //   slot 0: 0xC0 -> Y=0  (LSB shown); upload dirty MSB to hidden Bank B (Y=64)
+    //   slot 1: 0xC0 -> Y=64 (MSB shown); upload dirty LSB to hidden Bank A (Y=0)
+    //   slot 2: remain on Y=64 (MSB shown, 0 SPI bytes steady state!)
+    static uint8_t bamStageBuf[4 + FB_SIZE]; // zero stack pressure, accessed solely by vfd_bam
+    for (;;) {
+        const uint32_t got = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
+        if (got == 0 || !grayActive_ || !powered_) {
+            continue;
+        }
+        bamTaskInSpi_ = true;
+        if (bamSlot_ == 0) {
+            uint8_t sw[3] = {0xC0, 0x00, 0x00}; // Bank A = LSB (33%)
+            sendBytes(sw, sizeof(sw));
+            curPageY_ = 0;
+            if (pendingMsb_) {
+                portENTER_CRITICAL(&fbMux_);
+                memcpy(bamStageBuf, tx_, sizeof(tx_));
+                pendingMsb_ = false;
+                portEXIT_CRITICAL(&fbMux_);
+                sendBytes(bamStageBuf, sizeof(bamStageBuf));
+            }
+            bamFrames_++;
+            const uint32_t nowMs = millis();
+            if ((nowMs - bamWindowStartMs_) >= 1000UL) {
+                const float dt = (nowMs - bamWindowStartMs_) * 0.001f;
+                bamHz_ = (dt > 0.0f) ? (static_cast<float>(bamFrames_) / dt) : 0.0f;
+                bamWindowStartMs_ = nowMs;
+                bamFrames_ = 0;
+            }
+            bamSlot_ = 1;
+        } else if (bamSlot_ == 1) {
+            uint8_t sw[3] = {0xC0, 0x00, 0x40}; // Bank B = MSB (67%)
+            sendBytes(sw, sizeof(sw));
+            curPageY_ = 64;
+            if (pendingLsb_) {
+                portENTER_CRITICAL(&fbMux_);
+                memcpy(bamStageBuf, txLsb_, sizeof(txLsb_));
+                pendingLsb_ = false;
+                portEXIT_CRITICAL(&fbMux_);
+                sendBytes(bamStageBuf, sizeof(bamStageBuf));
+            }
+            bamSlot_ = 2;
+        } else {
+            // slot 2 stays on Bank B (MSB) for its 2nd consecutive scan (0 SPI bytes!)
+            bamSlot_ = 0;
+        }
+        bamTaskInSpi_ = false;
+    }
+}
+
 void VfdGp1247::powerOff() {
+    grayActive_ = false;
+    bamHz_ = 0.0f;
+    // Wait briefly for any in-flight BAM SPI write to finish before parking power.
+    for (int i = 0; i < 30 && bamTaskInSpi_; ++i) delay(1);
     if (!powered_) {
         digitalWrite(BoardPins::VFD_HV_EN, LOW);
         digitalWrite(BoardPins::VFD_FIL_EN, LOW);
@@ -262,6 +374,7 @@ void VfdGp1247::setPower(bool on) {
 
 void VfdGp1247::clearScreen() {
     memset(fb_, 0, sizeof(fb_));
+    memset(fbLsb_, 0, sizeof(fbLsb_));
     forceFull_ = true;
 }
 
@@ -361,34 +474,38 @@ void VfdGp1247::flipColumn180(const uint8_t fb[BANDS][WIDTH], uint16_t physX, ui
     }
 }
 
-void VfdGp1247::buildFrameTx(uint8_t backPageY) {
-    // FW-25: Bit-exact unrolled 180-deg column builder (zero inner loops / zero call overhead).
-    // 0xF0, Xstart=0, Ystart=backPageY (0/64), C=0x3F (return length 64 rows).
-    tx_[0] = 0xF0;
-    tx_[1] = 0x00;
-    tx_[2] = backPageY;
-    tx_[3] = 0x3F;
-    const uint8_t* r0 = fb_[0];
-    const uint8_t* r1 = fb_[1];
-    const uint8_t* r2 = fb_[2];
-    const uint8_t* r3 = fb_[3];
-    const uint8_t* r4 = fb_[4];
-    const uint8_t* r5 = fb_[5];
-    const uint8_t* r6 = fb_[6];
-    const uint8_t* r7 = fb_[7];
-    uint8_t* dst = tx_ + 4;
-    for (int lx = WIDTH - 1; lx >= 0; --lx, dst += 8) {
+void VfdGp1247::buildPlaneTx(const uint8_t src[BANDS][WIDTH], uint8_t dst[4 + FB_SIZE], uint8_t pageY) {
+    // FW-25/FW-35: Bit-exact unrolled 180-deg column builder for either GRAM page (Y=0 / Y=64).
+    // 0xF0, Xstart=0, Ystart=pageY, C=0x3F (return length 64 rows).
+    dst[0] = 0xF0;
+    dst[1] = 0x00;
+    dst[2] = pageY;
+    dst[3] = 0x3F;
+    const uint8_t* r0 = src[0];
+    const uint8_t* r1 = src[1];
+    const uint8_t* r2 = src[2];
+    const uint8_t* r3 = src[3];
+    const uint8_t* r4 = src[4];
+    const uint8_t* r5 = src[5];
+    const uint8_t* r6 = src[6];
+    const uint8_t* r7 = src[7];
+    uint8_t* out = dst + 4;
+    for (int lx = WIDTH - 1; lx >= 0; --lx, out += 8) {
         const uint8_t b0 = r0[lx], b1 = r1[lx], b2 = r2[lx], b3 = r3[lx];
         const uint8_t b4 = r4[lx], b5 = r5[lx], b6 = r6[lx], b7 = r7[lx];
-        dst[0] = static_cast<uint8_t>((b6 << 7) | (b7 >> 1));
-        dst[1] = static_cast<uint8_t>((b5 << 7) | (b6 >> 1));
-        dst[2] = static_cast<uint8_t>((b4 << 7) | (b5 >> 1));
-        dst[3] = static_cast<uint8_t>((b3 << 7) | (b4 >> 1));
-        dst[4] = static_cast<uint8_t>((b2 << 7) | (b3 >> 1));
-        dst[5] = static_cast<uint8_t>((b1 << 7) | (b2 >> 1));
-        dst[6] = static_cast<uint8_t>((b0 << 7) | (b1 >> 1));
-        dst[7] = static_cast<uint8_t>(b0 >> 1);
+        out[0] = static_cast<uint8_t>((b6 << 7) | (b7 >> 1));
+        out[1] = static_cast<uint8_t>((b5 << 7) | (b6 >> 1));
+        out[2] = static_cast<uint8_t>((b4 << 7) | (b5 >> 1));
+        out[3] = static_cast<uint8_t>((b3 << 7) | (b4 >> 1));
+        out[4] = static_cast<uint8_t>((b2 << 7) | (b3 >> 1));
+        out[5] = static_cast<uint8_t>((b1 << 7) | (b2 >> 1));
+        out[6] = static_cast<uint8_t>((b0 << 7) | (b1 >> 1));
+        out[7] = static_cast<uint8_t>(b0 >> 1);
     }
+}
+
+void VfdGp1247::buildFrameTx(uint8_t backPageY) {
+    buildPlaneTx(fb_, tx_, backPageY);
 }
 
 void VfdGp1247::updateIntHz(uint32_t nowMs) {
@@ -420,6 +537,8 @@ void VfdGp1247::updateIntHz(uint32_t nowMs) {
         if (rawHz > INT_NOISE_HZ_THRESH || accHz > INT_NOISE_HZ_THRESH) {
             intNoise_ = true;
             intHz_ = 0.0f;
+            intVerifiedHigh_ = false;
+            lastVerifiedIntHz_ = 0.0f;
             intConsecTimeouts_ = 5;
             detachInterrupt(digitalPinToInterrupt(BoardPins::VFD_INT));
             intDetached_ = true;
@@ -427,6 +546,13 @@ void VfdGp1247::updateIntHz(uint32_t nowMs) {
         } else {
             intNoise_ = false;
             intHz_ = accHz;
+            if (accHz >= 120.0f) {
+                intVerifiedHigh_ = true;
+                lastVerifiedIntHz_ = accHz;
+            } else if (powered_ && dt >= 1000UL && accHz < 100.0f) {
+                intVerifiedHigh_ = false;
+                lastVerifiedIntHz_ = 0.0f;
+            }
         }
         intEdgesAtWindow_ = edges;
         intRejectedAtWindow_ = rej;
@@ -449,8 +575,10 @@ uint32_t VfdGp1247::present(uint8_t mergeGap) {
     portENTER_CRITICAL(&fbMux_);
     full = forceFull_;
     forceFull_ = false;
-    if (full || memcmp(fb_, prev_, FB_SIZE) != 0) {
+    if (full || memcmp(fb_, prev_, FB_SIZE) != 0 ||
+        (grayMode_ && memcmp(fbLsb_, prevLsb_, FB_SIZE) != 0)) {
         memcpy(prev_, fb_, FB_SIZE);
+        memcpy(prevLsb_, fbLsb_, FB_SIZE);
         haveChange = true;
         frameSeq_++;
     }
@@ -466,8 +594,74 @@ uint32_t VfdGp1247::present(uint8_t mergeGap) {
     const uint32_t now = millis();
     updateIntHz(now);
 
+    // FW-35: safety auto-fallback — enable 74.7Hz 2-bit BAM only when genuine
+    // VFD_INT >= 120 Hz is present and noise-free; otherwise fall back cleanly to 1-bit 60FPS.
+    const bool wantGray = grayMode_ && powered_ && !intNoise_ && (intHz_ >= 120.0f);
+    bool justLoadedBoth = false;
+    if (wantGray && !grayActive_) {
+        const uint32_t tb0 = micros();
+        buildPlaneTx(prev_, tx_, 64);      // Bank B = MSB (67%)
+        buildPlaneTx(prevLsb_, txLsb_, 0); // Bank A = LSB (33%)
+        lastBuildUs_ = micros() - tb0;
+        // #FW-41: synchronously preload BOTH Bank B (MSB) and Bank A (LSB) right on wake frame 0
+        // before enabling BAM flipping, guaranteeing true 4-level grayscale from millisecond 0!
+        sendBytes(tx_, sizeof(tx_));
+        sendBytes(txLsb_, sizeof(txLsb_));
+        uint8_t swB[3] = {0xC0, 0x00, 0x40};
+        sendBytes(swB, sizeof(swB));
+        curPageY_ = 64;
+        portENTER_CRITICAL(&fbMux_);
+        pendingMsb_ = false;
+        pendingLsb_ = false;
+        bamSlot_ = 0;
+        bamFrames_ = 0;
+        bamWindowStartMs_ = now;
+        portEXIT_CRITICAL(&fbMux_);
+        grayActive_ = true;
+        justLoadedBoth = true;
+        if (bamTaskHandle_ != nullptr) {
+            xTaskNotifyGive(bamTaskHandle_);
+        }
+    } else if (!wantGray && grayActive_) {
+        grayActive_ = false;
+        bamHz_ = 0.0f;
+        for (int i = 0; i < 20 && bamTaskInSpi_; ++i) delay(1);
+    }
+
     if (haveChange) {
-        // Write full rotated frame to the BACK page.
+        if (grayActive_) {
+            if (!justLoadedBoth) {
+                // Zero-tear dual-page BAM path: stage rotated MSB (Bank B Y=64) & LSB (Bank A Y=0)
+                // into tx_ / txLsb_; vfdBamTask uploads each plane strictly while the OTHER bank is displayed.
+                const uint32_t tb0 = micros();
+                buildPlaneTx(prev_, tmpMsb_, 64);
+                buildPlaneTx(prevLsb_, tmpLsb_, 0);
+                portENTER_CRITICAL(&fbMux_);
+                memcpy(tx_, tmpMsb_, sizeof(tx_));
+                memcpy(txLsb_, tmpLsb_, sizeof(txLsb_));
+                pendingMsb_ = true;
+                pendingLsb_ = true;
+                portEXIT_CRITICAL(&fbMux_);
+                lastBuildUs_ = micros() - tb0;
+            }
+            txBytes = 2U * (4 + FB_SIZE) + 6;
+            statFrames_++;
+            statBytes_ += txBytes;
+            const uint32_t now2 = millis();
+            if ((now2 - statWindowStartMs_) >= 1000UL) {
+                const float dt = (now2 - statWindowStartMs_) * 0.001f;
+                fps_ = (dt > 0.0f) ? (static_cast<float>(statFrames_) / dt) : 0.0f;
+                avgBytes_ = (statFrames_ > 0) ? (statBytes_ / statFrames_) : 0;
+                statWindowStartMs_ = now2;
+                statFrames_ = 0;
+                statBytes_ = 0;
+            }
+            lastFrameUs_ = micros() - t0;
+            inPresent_ = false;
+            return txBytes;
+        }
+
+        // Write full rotated frame to the BACK page (classic 1-BIT 60FPS path).
         const uint8_t backPageY = (curPageY_ == 0) ? 64 : 0;
         const uint32_t tb0 = micros();
         buildFrameTx(backPageY);
@@ -543,7 +737,29 @@ void VfdGp1247::writeHardwareText(const char* text, uint16_t x, uint8_t yBand, b
 
 void VfdGp1247::copyCommittedFrame(uint8_t out[FB_SIZE], uint32_t* seqOut) const {
     portENTER_CRITICAL(&fbMux_);
-    memcpy(out, prev_, FB_SIZE);
+    if (grayMode_) {
+        // FW-35: composite plane (MSB | LSB) keeps L1/L2/L3 elements crisp in 1-bit Studio/WebUI mirrors.
+        const uint8_t* msb = &prev_[0][0];
+        const uint8_t* lsb = &prevLsb_[0][0];
+        for (int i = 0; i < FB_SIZE; ++i) out[i] = static_cast<uint8_t>(msb[i] | lsb[i]);
+    } else {
+        memcpy(out, prev_, FB_SIZE);
+    }
     if (seqOut) *seqOut = frameSeq_;
+    portEXIT_CRITICAL(&fbMux_);
+}
+
+void VfdGp1247::copyCommittedPlanes(uint8_t outMsb[FB_SIZE], uint8_t outLsb[FB_SIZE],
+                                    uint32_t* seqOut, bool* grayOut) const {
+    portENTER_CRITICAL(&fbMux_);
+    memcpy(outMsb, prev_, FB_SIZE);
+    const bool g = grayMode_;
+    if (g) {
+        memcpy(outLsb, prevLsb_, FB_SIZE);
+    } else {
+        memcpy(outLsb, prev_, FB_SIZE);
+    }
+    if (seqOut) *seqOut = frameSeq_;
+    if (grayOut) *grayOut = g;
     portEXIT_CRITICAL(&fbMux_);
 }

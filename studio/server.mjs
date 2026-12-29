@@ -14,7 +14,7 @@ import { createCompanionManager, discoverVfdDevices, searchCitiesOnline } from '
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, 'dist');
-const DEFAULT_VFD_HOST = process.env.VFD_HOST || '192.168.137.63';
+const DEFAULT_VFD_HOST = process.env.VFD_HOST || 'vfd.local';
 const BASE_PORT = Number(process.env.PORT || 4173);
 
 const SAFE_HOST_RE =

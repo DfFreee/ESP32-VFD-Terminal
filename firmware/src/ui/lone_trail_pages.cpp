@@ -22,11 +22,13 @@ namespace LoneTrailPages {
 
 void renderAstraMenu(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,
 uint8_t curIdx, uint8_t scrollTop, bool labOpen,
-float selY, float selW, float barY, uint32_t nowMs) {
+float selY, float selW, float barY, uint32_t nowMs, bool editBri, bool editBuz,
+uint8_t labCount, const char* pluginLabel) {
     gfx.clear(false);
     const bool zh = (cfg.language == 1);
-    const uint8_t count = labOpen ? 4 : 9;
-    if (curIdx >= count) curIdx = 0;
+    const uint8_t effLabCount = (labCount < 4) ? 4 : ((labCount > 5) ? 5 : labCount);
+    const uint8_t count = labOpen ? effLabCount : 9;
+    if (curIdx >= count) curIdx = count > 0 ? static_cast<uint8_t>(count - 1) : 0;
     if (curIdx < scrollTop) scrollTop = curIdx;
     if (curIdx >= scrollTop + 4) scrollTop = static_cast<uint8_t>(curIdx - 3);
     static uint8_t s_lastCurIdx = 255;
@@ -116,7 +118,13 @@ float selY, float selW, float barY, uint32_t nowMs) {
         const int idx = static_cast<int>(scrollTop) + row;
         if (idx >= count) break;
         const int ry = rowTops[row];
-        const char* lbl = labOpen ? (zh ? kLabCn[idx] : kLabEn[idx]) : (zh ? kMenuCn[idx] : kMenuEn[idx]);
+        const char* lbl = "";
+        if (labOpen) {
+            if (idx < 4) lbl = zh ? kLabCn[idx] : kLabEn[idx];
+            else lbl = (pluginLabel && pluginLabel[0]) ? pluginLabel : (zh ? "启动插件槽" : "PLUGIN SLOT");
+        } else {
+            lbl = zh ? kMenuCn[idx] : kMenuEn[idx];
+        }
         char tgl[32];
         tgl[0] = '\0';
         if (labOpen) {
@@ -129,11 +137,13 @@ float selY, float selW, float barY, uint32_t nowMs) {
             const int lvl = cfg.autoBrightness
                 ? static_cast<int>(constrain((static_cast<int>(snap.currentBrightness) * 10 + 250) / 500, 1, 10))
                 : static_cast<int>(cfg.manualBrightLevel);
-            snprintf(tgl, sizeof(tgl), "[%u/%u]", static_cast<unsigned>(lvl), MANUAL_BRIGHT_LEVELS);
+            if (editBri && idx == curIdx) snprintf(tgl, sizeof(tgl), "<%u/%u>", static_cast<unsigned>(cfg.manualBrightLevel), MANUAL_BRIGHT_LEVELS);
+            else snprintf(tgl, sizeof(tgl), "[%u/%u]", static_cast<unsigned>(lvl), MANUAL_BRIGHT_LEVELS);
         } else if (idx == 3) {
             snprintf(tgl, sizeof(tgl), cfg.autoBrightness ? "[ON]" : "[OFF]");
         } else if (idx == 4) {
-            snprintf(tgl, sizeof(tgl), "[%u/8]", static_cast<unsigned>(cfg.buzzer_volume > 8 ? 8 : cfg.buzzer_volume));
+            if (editBuz && idx == curIdx) snprintf(tgl, sizeof(tgl), "<%u/8>", static_cast<unsigned>(cfg.buzzer_volume > 8 ? 8 : cfg.buzzer_volume));
+            else snprintf(tgl, sizeof(tgl), "[%u/8]", static_cast<unsigned>(cfg.buzzer_volume > 8 ? 8 : cfg.buzzer_volume));
         } else if (idx == 5) {
             snprintf(tgl, sizeof(tgl), cfg.buzzer_click ? "[ON]" : "[OFF]");
         } else if (idx == 6) {
@@ -146,12 +156,19 @@ float selY, float selW, float barY, uint32_t nowMs) {
         int maxLbl = 232 - tw - 6 - 70;
         if (maxLbl < 40) maxLbl = 40;
         if (maxLbl > 140) maxLbl = 140;
-        gfx.drawTextMixClipped(70, ry, maxLbl, lbl, true);
+        gfx.drawTextMixEllipsis(70, ry, maxLbl, lbl, true);
         if (tgl[0]) gfx.drawTextMix(232 - tw, ry, tgl, true);
     }
 
     // Elastic selected-row inverse bar (x=67..235, h=13; target y = rowTop - 2 for symmetric text centering).
     gfx.invertRect(67, barTop, barW, 13);
+    // #FW-38A: crisp inline edit-state highlight chip on right value for MANBR / BUZZER VOLUME
+    const bool inEdit = !labOpen && ((editBri && curIdx == 2) || (editBuz && curIdx == 4));
+    if (inEdit) {
+        gfx.drawHLineGray(67, barTop, barW, GfxCanvas::GRAY_3);
+        gfx.drawHLineGray(67, barTop + 12, barW, GfxCanvas::GRAY_3);
+        gfx.fillRect(233, barTop + 3, 2, 7, false);
+    }
 }
 
 void renderLaunchFrame(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,

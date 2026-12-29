@@ -140,14 +140,97 @@ def _sanitize_lyric_text(text):
     return s
 
 
-# FW-COMP-06: bundled SIL OFL Montserrat for Latin, stock Windows fonts for CJK/KO/JA/symbols.
-# Local fonts are resolved relative to this file (companion/fonts/), so launching from any cwd works.
+import struct
+
+# FW-COMP-11: Pure 10x10 pixel bitmap font loader (cn10_gb2312.bin / F10B format, 25,869 glyphs).
+# Eliminates 10px/11px Microsoft YaHei vector-binarization mush on dense CJK characters (墨/嗯/魔).
+class _Cn10BitmapFont:
+    def __init__(self, path):
+        self.path = path
+        self.glyphs = {}
+        self.size = 10
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if len(data) < 8 or data[:4] != b"F10B":
+            raise ValueError("Invalid F10B font header")
+        cnt = struct.unpack_from("<I", data, 4)[0]
+        if len(data) < 8 + cnt * 22:
+            raise ValueError("Truncated F10B font file")
+        for i in range(cnt):
+            rec = struct.unpack_from("<H10H", data, 8 + i * 22)
+            self.glyphs[rec[0]] = rec[1:]
+
+    def has_char(self, ch):
+        return ord(ch) in self.glyphs
+
+    def getmetrics(self):
+        return (9, 1)
+
+    def getlength(self, text):
+        w = 0.0
+        for ch in text:
+            o = ord(ch)
+            if o < 0x80:
+                w += 3.0 if ch == " " else 6.0
+            else:
+                w += 10.0 if o in self.glyphs else 6.0
+        return w
+
+    def draw_onto(self, img, x, y, text):
+        pix = img.load()
+        W, H = img.size
+        cx = int(round(x))
+        ty = int(round(y))
+        for ch in text:
+            o = ord(ch)
+            if o < 0x80:
+                cx += 3 if ch == " " else 6
+                continue
+            rows = self.glyphs.get(o)
+            if rows is None:
+                cx += 6
+                continue
+            for r in range(10):
+                bits = rows[r]
+                if not bits:
+                    continue
+                py = ty + r
+                if py < 0 or py >= H:
+                    continue
+                for c in range(10):
+                    if bits & (1 << (9 - c)):
+                        px = cx + c
+                        if 0 <= px < W:
+                            pix[px, py] = 1
+            cx += 10
+
+
+def _load_cn10_font():
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        os.path.normpath(os.path.join(here, "..", "fonts", "cn10_gb2312.bin")),
+        os.path.normpath(os.path.join(here, "..", "..", "flasher", "cn10_gb2312.bin")),
+        os.path.normpath(os.path.join(here, "..", "..", "firmware", "release", "cn10_gb2312.bin")),
+        os.path.normpath(os.path.join(here, "..", "..", "..", "firmware", "release", "cn10_gb2312.bin")),
+    )
+    for p in candidates:
+        if os.path.isfile(p):
+            try:
+                return _Cn10BitmapFont(p)
+            except Exception:
+                continue
+    return None
+
+
+_CN10_FONT = _load_cn10_font()
+
+# FW-COMP-06 / FW-COMP-11: bundled SIL OFL Montserrat for Latin, pure pixel CN10 / SimSun-12 for CJK.
 FONT_FAMILY_NAMES = ("main", "latin", "ko", "ja", "sym")
 LOCAL_FONT_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fonts"))
 _FONT_FAMILY_FILES = {
     "main": {
-        "regular": ("msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc"),
-        "bold": ("msyhbd.ttc", "msyh.ttc", "simhei.ttf", "simsun.ttc"),
+        "regular": ("simsun.ttc", "simhei.ttf", "msyh.ttc", "msyh.ttf"),
+        "bold": ("simsun.ttc", "simhei.ttf", "msyhbd.ttc", "msyh.ttc"),
     },
     "latin": {
         "regular": ("Montserrat-Medium.ttf", "msyh.ttc", "simhei.ttf"),
@@ -196,13 +279,24 @@ def _load_ttf_cached(filename, size):
 
 
 def load_font_family(size, bold, family="main"):
-    """Load (cached) one script family at size+bold; falls back through file list then main."""
+    """Load (cached) one script family at size+bold; #COMP-11 uses pure pixel CN10 for <=11px & SimSun@12px."""
+    if family == "main":
+        if int(size) <= 11 and _CN10_FONT is not None:
+            return _CN10_FONT
+        if int(size) == 12:
+            ss = _load_ttf_cached("simsun.ttc", 12)
+            if ss is not None:
+                return ss
+            if _CN10_FONT is not None:
+                return _CN10_FONT
     style = "bold" if bold else "regular"
     files = _FONT_FAMILY_FILES.get(family, {}).get(style, ())
     for name in files:
         f = _load_ttf_cached(name, size)
         if f is not None:
             return f
+    if _CN10_FONT is not None and family == "main":
+        return _CN10_FONT
     if family != "main":
         return load_font_family(size, bold, "main")
     return ImageFont.load_default()
@@ -459,32 +553,44 @@ def _img_to_1bit_rows(img, width, height):
 
 
 def _draw_runs_at(draw, x, y, text, font_spec):
-    """Draw mixed-font runs with a shared baseline; horizontal advance strictly seamless."""
+    """Draw mixed-font runs with a shared baseline; #COMP-11 enforces fontmode='1' & pure CN10 pixel blits."""
     runs = _split_font_runs(text, font_spec)
     if not runs:
         return
+    try:
+        draw.fontmode = "1"
+    except Exception:
+        pass
     if isinstance(font_spec, dict):
         main_f = font_spec.get("main")
     else:
         main_f = font_spec
-    ascent = 10
+    ascent = 9
     if main_f is not None and hasattr(main_f, "getmetrics"):
         try:
             ascent, _descent = main_f.getmetrics()
         except Exception:
-            ascent = 10
+            ascent = 9
     baseline_y = int(round(y + ascent))
     cursor = float(x)
     for run, f in runs:
         if not run:
             continue
-        try:
-            draw.text((int(round(cursor)), baseline_y), run, fill=1, font=f, anchor="ls")
-        except Exception:
+        if isinstance(f, _Cn10BitmapFont):
             try:
-                draw.text((int(round(cursor)), int(round(y))), run, fill=1, font=f)
+                # #COMP-12: clamp safe start Y so negative line offsets (-1/-2/-3) never clip top 1-3px of CJK glyphs
+                cn_y = max(0, int(round(baseline_y - 9)))
+                f.draw_onto(draw._image, cursor, cn_y, run)
             except Exception:
                 pass
+        else:
+            try:
+                draw.text((int(round(cursor)), baseline_y), run, fill=1, font=f, anchor="ls")
+            except Exception:
+                try:
+                    draw.text((int(round(cursor)), int(round(y))), run, fill=1, font=f)
+                except Exception:
+                    pass
         cursor += _raw_text_width(run, f)
 
 
@@ -639,14 +745,22 @@ def render_vinyl_slots(prev_text, cur_text, next_text, cur_trans=""):
         else:
             orig_lines = wrap_text_pixels(cur_s, FONT_BOLD11, max_w=w - 4, max_lines=2)
             if len(orig_lines) >= 2:
-                cur_h = 32 if tr_count <= 1 else 41
-                img = Image.new("1", (w, cur_h), 0)
-                draw = ImageDraw.Draw(img)
-                _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, -3, w)
-                _draw_centered_line(draw, orig_lines[1], FONT_BOLD11, 8, w)
-                _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 19, w)
-                if tr_count >= 2:
-                    _draw_centered_line(draw, tr_lines[1], FONT_TINY9, 29, w)
+                # #COMP-12: clamp cur_h <= 36 (firmware silently drops ch > 36 packets!)
+                if tr_count <= 1:
+                    cur_h = 31
+                    img = Image.new("1", (w, cur_h), 0)
+                    draw = ImageDraw.Draw(img)
+                    _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, -2, w)
+                    _draw_centered_line(draw, orig_lines[1], FONT_BOLD11, 8, w)
+                    _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 19, w)
+                else:
+                    cur_h = 36
+                    img = Image.new("1", (w, cur_h), 0)
+                    draw = ImageDraw.Draw(img)
+                    _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, -1, w)
+                    _draw_centered_line(draw, orig_lines[1], FONT_BOLD11, 8, w)
+                    _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 17, w)
+                    _draw_centered_line(draw, tr_lines[1], FONT_TINY9, 26, w)
             else:
                 cur_h = 24 if tr_count <= 1 else 34
                 img = Image.new("1", (w, cur_h), 0)

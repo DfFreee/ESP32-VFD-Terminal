@@ -227,7 +227,7 @@ export function CardPluginPanel({ onPostApi }: CardPluginPanelProps) {
 
             {cfg.kind === 'bilibili' && (
               <div className="grid grid-cols-2 gap-1.5">
-                <input value={cfg.param1} onChange={(e) => patch(cfg.slot, { param1: e.target.value })} placeholder="B站 UID (如 0)" className="studio-input font-mono text-xs" />
+                <input value={cfg.param1} onChange={(e) => patch(cfg.slot, { param1: e.target.value })} placeholder="B站 UID (如 12345678)" className="studio-input font-mono text-xs" />
                 <input type="number" min={60} value={cfg.intervalSec} onChange={(e) => patch(cfg.slot, { intervalSec: Number(e.target.value) })} placeholder="间隔(秒)" className="studio-input font-mono text-xs" />
               </div>
             )}

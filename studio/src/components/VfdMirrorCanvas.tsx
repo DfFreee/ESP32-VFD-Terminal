@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import {
+  VFD_FB2_BYTES,
   VFD_FB_BYTES,
   VFD_HEIGHT,
   VFD_WIDTH,
@@ -15,6 +16,7 @@ export interface MirrorStats {
   lastDtMs: number;
   queued: number;
   hasFrame: boolean;
+  isGray2?: boolean;
 }
 
 interface VfdMirrorCanvasProps {
@@ -51,9 +53,9 @@ export function VfdMirrorCanvas({
   const onStatsRef = useRef(onStats);
   const flushRef = useRef(flushNonce);
   const queueRef = useRef<Uint8Array[]>([]);
-  const metaRef = useRef<Array<{ seq: number; dtMs: number; wireBytes: number; flags: number }>>([]);
+  const metaRef = useRef<Array<{ seq: number; dtMs: number; wireBytes: number; flags: number; isGray2: boolean }>>([]);
   const poolRef = useRef<Uint8Array[]>(
-    Array.from({ length: SMOOTH_CAP + 1 }, () => new Uint8Array(VFD_FB_BYTES)),
+    Array.from({ length: SMOOTH_CAP + 1 }, () => new Uint8Array(VFD_FB2_BYTES)),
   );
   const poolIdxRef = useRef(0);
 
@@ -90,11 +92,12 @@ export function VfdMirrorCanvas({
     let lastSeq = 0;
     let lastFlags = 0;
     let lastDtMs = 0;
+    let lastIsGray2 = false;
     let hasFrame = false;
     let lastStatsPush = 0;
 
-    const drawFb = (fb: Uint8Array) => {
-      blitFramebufferToU32(fb, u32, COL_ON, COL_OFF);
+    const drawFb = (fb: Uint8Array, isGray2: boolean) => {
+      blitFramebufferToU32(fb, u32, COL_ON, COL_OFF, isGray2);
       ctx.putImageData(img, 0, 0);
     };
 
@@ -110,11 +113,13 @@ export function VfdMirrorCanvas({
         lastSeq = pkt.seq;
         lastFlags = pkt.flags;
         lastDtMs = pkt.dtMs;
+        lastIsGray2 = Boolean(pkt.isGray2);
 
         if (smoothRef.current) {
           const slot = poolRef.current[poolIdxRef.current % poolRef.current.length];
           poolIdxRef.current++;
-          slot.set(pkt.framebuffer);
+          const copyLen = lastIsGray2 ? VFD_FB2_BYTES : VFD_FB_BYTES;
+          slot.set(pkt.framebuffer.subarray(0, copyLen), 0);
           if (queueRef.current.length >= SMOOTH_CAP) {
             queueRef.current.shift();
             metaRef.current.shift();
@@ -125,11 +130,12 @@ export function VfdMirrorCanvas({
             dtMs: pkt.dtMs,
             wireBytes: pkt.wireBytes,
             flags: pkt.flags,
+            isGray2: lastIsGray2,
           });
         } else {
           queueRef.current.length = 0;
           metaRef.current.length = 0;
-          drawFb(pkt.framebuffer);
+          drawFb(pkt.framebuffer, lastIsGray2);
           lastDrawAt = now;
         }
       }
@@ -143,8 +149,9 @@ export function VfdMirrorCanvas({
             lastSeq = meta.seq;
             lastDtMs = meta.dtMs;
             lastFlags = meta.flags;
+            lastIsGray2 = meta.isGray2;
           }
-          drawFb(fb);
+          drawFb(fb, lastIsGray2);
           lastDrawAt = now;
         }
       }
@@ -168,6 +175,7 @@ export function VfdMirrorCanvas({
           lastDtMs,
           queued: queueRef.current.length,
           hasFrame,
+          isGray2: lastIsGray2,
         });
       }
 

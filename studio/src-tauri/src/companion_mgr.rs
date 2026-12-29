@@ -283,7 +283,7 @@ impl CompanionManager {
             .and_then(|s| serde_json::from_str::<PersistedState>(&s).ok())
             .map(|p| p.host)
             .filter(|h| !h.trim().is_empty())
-            .unwrap_or_else(|| "192.168.137.63".to_string());
+            .unwrap_or_else(|| "vfd.local".to_string());
 
         let mut services = HashMap::new();
         for k in SERVICE_KEYS {

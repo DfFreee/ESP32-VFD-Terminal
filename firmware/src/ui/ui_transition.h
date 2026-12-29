@@ -35,9 +35,11 @@ public:
 
     static constexpr int FRAME_BYTES = GfxCanvas::BUF_SIZE;
 
-    // Zero-heap static double frame snapshots (4,048 B total)
+    // Zero-heap static double-plane frame snapshots (8,096 B total: MSB + LSB for 4-level gray!)
     uint8_t fbFrom_[FRAME_BYTES]{};
     uint8_t fbTo_[FRAME_BYTES]{};
+    uint8_t fbFromLsb_[FRAME_BYTES]{};
+    uint8_t fbToLsb_[FRAME_BYTES]{};
 
     // Frame capture helpers (raw packed 8x253 framebuffer)
     void captureFrom(const uint8_t* fb);
@@ -79,6 +81,7 @@ private:
     void renderBootRhine(GfxCanvas& gfx, float t, uint32_t nowMs);
     void renderThemeToLone(GfxCanvas& gfx, float t, uint32_t nowMs);
     void renderThemeToM3e(GfxCanvas& gfx, float t, uint32_t nowMs);
+    void renderScanCurtain(GfxCanvas& gfx, float p, bool leftToRight);
     void renderPageSwitch(GfxCanvas& gfx, float t, uint32_t nowMs, const DeviceSettings& cfg);
     void renderLandingSign(GfxCanvas& gfx, uint8_t appId, float p3, uint32_t nowMs);
     void copyToCanvas(GfxCanvas& gfx);

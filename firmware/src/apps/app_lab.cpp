@@ -14,7 +14,8 @@ void AppLab3d::onEnter(const SensorSnapshot&, const DeviceSettings&) {
 
 bool AppLab3d::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings& cfg) {
     if (ev == WheelEvent::OK_SHORT) {
-        cfg.bam_lab_mode = !cfg.bam_lab_mode;
+        cfg.grayMode = cfg.grayMode ? 0 : 1;
+        cfg.bam_lab_mode = (cfg.grayMode != 0);
         return true;
     }
     if (ev == WheelEvent::LEFT || ev == WheelEvent::LEFT_LONG) {
@@ -50,49 +51,89 @@ void AppLab3d::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
         {0, 4}, {1, 5}, {2, 6}, {3, 7}
     };
     int px[8], py[8];
-    const float cxm = 196.0f, cym = 31.0f, scale = 14.5f;
+    float rz[8];
+    const float cxm = 192.0f, cym = 31.0f, scale = 15.5f;
+    auto rotPoint = [&](float x, float y, float z, float& ox, float& oy, float& oz) {
+        const float x1 = x * cy + z * sy;
+        const float z1 = -x * sy + z * cy;
+        const float y2 = y * cx - z1 * sx;
+        const float z2 = y * sx + z1 * cx;
+        ox = x1 * cz - y2 * sz;
+        oy = x1 * sz + y2 * cz;
+        oz = z2;
+    };
     for (int i = 0; i < 8; ++i) {
-        float x = V[i][0], y = V[i][1], z = V[i][2];
-        // rotate Y
-        float x1 = x * cy + z * sy;
-        float z1 = -x * sy + z * cy;
-        // rotate X
-        float y2 = y * cx - z1 * sx;
-        float z2 = y * sx + z1 * cx;
-        // rotate Z
-        float x3 = x1 * cz - y2 * sz;
-        float y3 = x1 * sz + y2 * cz;
+        float x3, y3, z3;
+        rotPoint(V[i][0], V[i][1], V[i][2], x3, y3, z3);
         px[i] = static_cast<int>(lroundf(cxm + x3 * scale));
         py[i] = static_cast<int>(lroundf(cym + y3 * scale));
-        (void)z2;
+        rz[i] = z3;
     }
-    for (int e = 0; e < 12; ++e) {
-        gfx.drawLine(px[E[e][0]], py[E[e][0]], px[E[e][1]], py[E[e][1]], true);
-    }
-    for (int i = 0; i < 8; ++i) {
-        M3eKit::drawCircleFill(gfx, px[i], py[i], 1.5f, true);
+    (void)rz;
+
+    const bool g4 = (cfg.grayMode != 0);
+    if (g4) {
+        // FW-35: solid flat-shaded 3D cube with backface culling + directional light -> L1/L2/L3 + L3 specular edges!
+        static const uint8_t F[6][4] = {
+            {0, 3, 2, 1}, // -Z back
+            {4, 5, 6, 7}, // +Z front
+            {0, 1, 5, 4}, // -Y top
+            {3, 7, 6, 2}, // +Y bottom
+            {0, 4, 7, 3}, // -X left
+            {1, 2, 6, 5}, // +X right
+        };
+        static const float N[6][3] = {
+            {0, 0, -1}, {0, 0, 1}, {0, -1, 0}, {0, 1, 0}, {-1, 0, 0}, {1, 0, 0}
+        };
+        // Normalized directional key light from top-left-front
+        constexpr float lx = -0.46f, ly = -0.56f, lz = 0.69f;
+        for (int f = 0; f < 6; ++f) {
+            float nx, ny, nz;
+            rotPoint(N[f][0], N[f][1], N[f][2], nx, ny, nz);
+            if (nz <= 0.0f) continue; // backface cull
+            const float ndotl = nx * lx + ny * ly + nz * lz;
+            uint8_t shade = GfxCanvas::GRAY_1;
+            if (ndotl >= 0.56f)      shade = GfxCanvas::GRAY_3;
+            else if (ndotl >= 0.14f) shade = GfxCanvas::GRAY_2;
+            const uint8_t i0 = F[f][0], i1 = F[f][1], i2 = F[f][2], i3 = F[f][3];
+            gfx.fillTriangleGray(px[i0], py[i0], px[i1], py[i1], px[i2], py[i2], shade);
+            gfx.fillTriangleGray(px[i0], py[i0], px[i2], py[i2], px[i3], py[i3], shade);
+            // Crisp specular edge highlight (or dark crease on L3 face for unmistakable depth!)
+            const uint8_t edgeLv = (shade == GfxCanvas::GRAY_3) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_3;
+            gfx.drawLineGray(px[i0], py[i0], px[i1], py[i1], edgeLv);
+            gfx.drawLineGray(px[i1], py[i1], px[i2], py[i2], edgeLv);
+            gfx.drawLineGray(px[i2], py[i2], px[i3], py[i3], edgeLv);
+            gfx.drawLineGray(px[i3], py[i3], px[i0], py[i0], edgeLv);
+        }
+    } else {
+        for (int e = 0; e < 12; ++e) {
+            gfx.drawLine(px[E[e][0]], py[E[e][0]], px[E[e][1]], py[E[e][1]], true);
+        }
+        for (int i = 0; i < 8; ++i) {
+            M3eKit::drawCircleFill(gfx, px[i], py[i], 1.5f, true);
+        }
     }
 
     // Left HUD column
-    M3eKit::drawPillFilled(gfx, 4, 2, 68, 14, true, true);
-    gfx.drawTextMix(9, 4, zh ? "3D 线框" : "3D LAB", false);
+    M3eKit::drawPillFilled(gfx, 4, 2, 74, 14, true, true);
+    gfx.drawTextMix(9, 4, g4 ? (zh ? "3D 光影" : "3D SHADE") : (zh ? "3D 线框" : "3D LAB"), false);
     char buf[32];
     snprintf(buf, sizeof(buf), "FPS %2.0f", static_cast<double>(snap.vfdFps));
-    M3eKit::drawTextHalo(gfx, buf, 6, 20, 1, true);
-    snprintf(buf, sizeof(buf), "INT %4.1fHz", static_cast<double>(snap.vfdIntHz));
-    M3eKit::drawTextHalo(gfx, buf, 6, 30, 1, true);
-    snprintf(buf, sizeof(buf), "SPD %u/2", static_cast<unsigned>(speedLevel_));
-    M3eKit::drawTextHalo(gfx, buf, 6, 40, 1, true);
-    // BAM state pill
-    if (cfg.bam_lab_mode) {
+    gfx.drawTextGray(6, 19, buf, 1, GfxCanvas::GRAY_2);
+    snprintf(buf, sizeof(buf), "INT %3.0fHZ", static_cast<double>(snap.vfdIntHz));
+    gfx.drawTextGray(6, 29, buf, 1, GfxCanvas::GRAY_2);
+    snprintf(buf, sizeof(buf), "BAM %4.1f", static_cast<double>(snap.vfdBamHz));
+    gfx.drawTextGray(6, 39, buf, 1, GfxCanvas::GRAY_3);
+    // 4-GRAY / 1-BIT mode pill
+    if (g4) {
         M3eKit::drawPillFilled(gfx, 4, 50, 52, 12, true, true);
-        gfx.drawText35(9, 54, "BAM ON", false, 4);
+        gfx.drawText35(10, 54, "4-GRAY", false, 4);
     } else {
         M3eKit::drawSquircleOutlined(gfx, 4, 50, 52, 12, 6, true, false);
-        gfx.drawText35(9, 54, "BAM OFF", true, 4);
+        gfx.drawText35(10, 54, "1-BIT", true, 4);
     }
     // Footer hint (small)
-    gfx.drawText35(66, 54, "OK:BAM  <>:SPD", true, 4);
+    gfx.drawText35Gray(64, 54, "OK:4G/1B  <>:SPD", GfxCanvas::GRAY_1, 4);
 }
 
 uint8_t AppLab3d::getWakeZones(const SensorSnapshot&, const DeviceSettings&,

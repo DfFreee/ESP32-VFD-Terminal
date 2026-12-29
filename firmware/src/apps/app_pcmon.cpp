@@ -410,6 +410,7 @@ void AppPcMon::renderCrtQuadArcs(GfxCanvas& gfx) {
 // ============================================================================
 void AppPcMon::renderLoneTrail(GfxCanvas& gfx, bool connected, uint32_t nowMs) {
     gfx.clear(false);
+    const bool g4 = gfx.grayEnabled();
     if (viewMode_ < 1 || viewMode_ > 3) viewMode_ = 1;
     const uint8_t vm = viewMode_;
     const int cpu = constrain(static_cast<int>(lroundf(dispPrimed_ ? dCpuPct_.val : static_cast<float>(cpuPct_))), 0, 100);
@@ -547,9 +548,10 @@ void AppPcMon::renderLoneTrail(GfxCanvas& gfx, bool connected, uint32_t nowMs) {
             const int pw = LoneTrailKit::measureOflText(RH_JB15, pb);
             LoneTrailKit::drawOflText(gfx, RH_JB15, pb, x + (cw - pw) / 2, 26, true);
 
-            // Bottom: 18px-tall real-time Sparkline area chart (Bayer 25% fill + bright 1px polyline!)
+            // Bottom: 18px-tall real-time Sparkline area chart (FW-36: solid L1 low-light fill + L3 crisp line!)
             constexpr int gy = 43, gh = 18;
-            gfx.drawHLine(x, gy + gh - 1, cw, true);
+            if (g4) gfx.drawHLineGray(x, gy + gh - 1, cw, GfxCanvas::GRAY_1);
+            else    gfx.drawHLine(x, gy + gh - 1, cw, true);
             int prevPy = -1;
             int prevPx = -1;
             for (int s = 0; s < SPARK_N; ++s) {
@@ -557,12 +559,27 @@ void AppPcMon::renderLoneTrail(GfxCanvas& gfx, bool connected, uint32_t nowMs) {
                 const int v = constrain(static_cast<int>(hist[idx]), 0, 100);
                 const int px = x + (s * (cw - 1)) / (SPARK_N - 1);
                 const int py = gy + gh - 1 - (v * (gh - 2)) / 100;
-                // 25% Bayer area fill beneath curve
-                for (int yy = py + 1; yy < gy + gh - 1; ++yy) {
-                    if (((px + yy) & 1) == 0 && (yy & 1) == 0) gfx.setPixel(px, yy, true);
+                if (g4) {
+                    if (prevPx >= 0) {
+                        const int spanX = px - prevPx;
+                        for (int xx = prevPx; xx <= px; ++xx) {
+                            const int interpY = (spanX > 0) ? (prevPy + ((py - prevPy) * (xx - prevPx)) / spanX) : py;
+                            if (interpY + 1 < gy + gh - 1) {
+                                gfx.drawVLineGray(xx, interpY + 1, (gy + gh - 1) - (interpY + 1), GfxCanvas::GRAY_1);
+                            }
+                        }
+                        gfx.drawLineGray(prevPx, prevPy, px, py, GfxCanvas::GRAY_3);
+                    } else {
+                        gfx.setPixelGray(px, py, GfxCanvas::GRAY_3);
+                    }
+                } else {
+                    // 25% Bayer area fill beneath curve
+                    for (int yy = py + 1; yy < gy + gh - 1; ++yy) {
+                        if (((px + yy) & 1) == 0 && (yy & 1) == 0) gfx.setPixel(px, yy, true);
+                    }
+                    if (prevPx >= 0) gfx.drawLine(prevPx, prevPy, px, py, true);
+                    else gfx.setPixel(px, py, true);
                 }
-                if (prevPx >= 0) gfx.drawLine(prevPx, prevPy, px, py, true);
-                else gfx.setPixel(px, py, true);
                 prevPx = px; prevPy = py;
             }
         };
@@ -620,19 +637,28 @@ void AppPcMon::renderLoneTrail(GfxCanvas& gfx, bool connected, uint32_t nowMs) {
             LoneTrailKit::drawInvertedBadge(gfx, mods[m].x, 14, 24, 9, mods[m].tag, nullptr, true);
             gfx.drawText(mods[m].x + 27, 15, mods[m].v1, 1, true);
             const int w2 = gfx.measureTextWidth(mods[m].v2, 1);
-            gfx.drawText(mods[m].x + 70 - w2, 26, mods[m].v2, 1, true);
-            gfx.drawHLine(mods[m].x, 35, 71, true);
+            if (g4) gfx.drawTextGray(mods[m].x + 70 - w2, 26, mods[m].v2, 1, GfxCanvas::GRAY_2);
+            else    gfx.drawText(mods[m].x + 70 - w2, 26, mods[m].v2, 1, true);
+            if (g4) gfx.drawHLineGray(mods[m].x, 35, 71, GfxCanvas::GRAY_1);
+            else    gfx.drawHLine(mods[m].x, 35, 71, true);
         }
 
-        // Bottom dual-track network Sparklines (DL + UL)
+        // Bottom dual-track network Sparklines (FW-36: DL = bright L3 vs UL = softer L2!)
         char dlTxt[14], ulTxt[14];
         fmtRate(netRxKbps_, dlTxt, sizeof(dlTxt));
         fmtRate(netTxKbps_, ulTxt, sizeof(ulTxt));
 
-        auto drawNetLane = [&](int yBase, const char* lbl, const uint16_t* hist, uint16_t maxK, const char* valTxt) {
-            LoneTrailKit::drawInvertedBadge(gfx, 27, yBase - 8, 16, 9, lbl, nullptr, true);
+        auto drawNetLane = [&](int yBase, const char* lbl, const uint16_t* hist, uint16_t maxK, const char* valTxt, uint8_t lineLevel) {
+            if (g4 && lineLevel == GfxCanvas::GRAY_2) {
+                gfx.fillRectGray(27, yBase - 8, 16, 9, GfxCanvas::GRAY_2);
+                const int lw = gfx.measureTextWidth(lbl, 1);
+                gfx.drawText(27 + (16 - lw) / 2, yBase - 7, lbl, 1, false);
+            } else {
+                LoneTrailKit::drawInvertedBadge(gfx, 27, yBase - 8, 16, 9, lbl, nullptr, true);
+            }
             constexpr int gx = 46, gw = 160, gh = 9;
-            gfx.drawHLine(gx, yBase, gw, true);
+            if (g4) gfx.drawHLineGray(gx, yBase, gw, GfxCanvas::GRAY_1);
+            else    gfx.drawHLine(gx, yBase, gw, true);
             const uint16_t scale = (maxK > 64) ? maxK : 64;
             int pxPrev = -1, pyPrev = -1;
             for (int s = 0; s < SPARK_N; ++s) {
@@ -641,18 +667,34 @@ void AppPcMon::renderLoneTrail(GfxCanvas& gfx, bool connected, uint32_t nowMs) {
                 const int px = gx + (s * (gw - 1)) / (SPARK_N - 1);
                 const int hPx = constrain(static_cast<int>((static_cast<uint32_t>(v) * (gh - 1)) / scale), 0, gh - 1);
                 const int py = yBase - hPx;
-                for (int yy = py + 1; yy < yBase; ++yy) {
-                    if (((px + yy) & 1) == 0) gfx.setPixel(px, yy, true);
+                if (g4) {
+                    if (pxPrev >= 0) {
+                        const int spanX = px - pxPrev;
+                        for (int xx = pxPrev; xx <= px; ++xx) {
+                            const int interpY = (spanX > 0) ? (pyPrev + ((py - pyPrev) * (xx - pxPrev)) / spanX) : py;
+                            if (interpY + 1 < yBase) {
+                                gfx.drawVLineGray(xx, interpY + 1, yBase - (interpY + 1), GfxCanvas::GRAY_1);
+                            }
+                        }
+                        gfx.drawLineGray(pxPrev, pyPrev, px, py, lineLevel);
+                    } else {
+                        gfx.setPixelGray(px, py, lineLevel);
+                    }
+                } else {
+                    for (int yy = py + 1; yy < yBase; ++yy) {
+                        if (((px + yy) & 1) == 0) gfx.setPixel(px, yy, true);
+                    }
+                    if (pxPrev >= 0) gfx.drawLine(pxPrev, pyPrev, px, py, true);
+                    else gfx.setPixel(px, py, true);
                 }
-                if (pxPrev >= 0) gfx.drawLine(pxPrev, pyPrev, px, py, true);
-                else gfx.setPixel(px, py, true);
                 pxPrev = px; pyPrev = py;
             }
             const int vw = gfx.measureTextWidth(valTxt, 1);
-            gfx.drawText(250 - vw, yBase - 7, valTxt, 1, true);
+            if (g4) gfx.drawTextGray(250 - vw, yBase - 7, valTxt, 1, lineLevel);
+            else    gfx.drawText(250 - vw, yBase - 7, valTxt, 1, true);
         };
-        drawNetLane(47, "DL", netRxSpark_, netRxMaxKbps_, dlTxt);
-        drawNetLane(60, "UL", netTxSpark_, netTxMaxKbps_, ulTxt);
+        drawNetLane(47, "DL", netRxSpark_, netRxMaxKbps_, dlTxt, GfxCanvas::GRAY_3);
+        drawNetLane(60, "UL", netTxSpark_, netTxMaxKbps_, ulTxt, GfxCanvas::GRAY_2);
     }
 }
 void AppPcMon::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
@@ -660,6 +702,7 @@ void AppPcMon::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
 
     if (hasRawFrame_ && (nowMs - lastRawMs_) < 2000) {
         memcpy(gfx.raw(), rawFrame_, BoardPins::VFD_FB_BYTES);
+        if (gfx.rawLsb()) memcpy(gfx.rawLsb(), rawFrame_, BoardPins::VFD_FB_BYTES); // #FW-38A: sync LSB!
         return;
     }
 
@@ -741,25 +784,37 @@ void AppPcMon::renderM3eScope(GfxCanvas& gfx, bool connected, uint32_t nowMs) {
         else           gfx.drawTextMixClipped(137, 20, 106, buf, false);
     }
 
-    // Full-width dual-trace oscilloscope (black inner base + dotted scale)
+    // Full-width dual-trace oscilloscope (FW-38A: L0 subtle grid inside L1 tonal card + L2 GPU + L3 CPU!)
     M3eKit::drawSquircleOutlined(gfx, 4, 36, 245, 19, 6, true, false);
     const int gx0 = 8, gw = 237, gy0 = 39, gh = 13;
-    // dotted grid (pure 1-bit dots, no dither gray)
+    const bool g4 = gfx.grayEnabled();
     for (int x = gx0 + 16; x < gx0 + gw; x += 24) {
-        for (int y = gy0; y < gy0 + gh; y += 3) gfx.setPixel(x, y, true);
+        for (int y = gy0; y < gy0 + gh; y += 3) {
+            if (g4) gfx.setPixelGray(x, y, GfxCanvas::GRAY_0);
+            else    gfx.setPixel(x, y, true);
+        }
     }
-    for (int x = gx0; x < gx0 + gw; x += 3) gfx.setPixel(x, gy0 + gh / 2, true);
-    // CPU solid trace + GPU dashed trace
-    int prevCpuY = -1;
+    for (int x = gx0; x < gx0 + gw; x += 3) {
+        if (g4) gfx.setPixelGray(x, gy0 + gh / 2, GfxCanvas::GRAY_0);
+        else    gfx.setPixel(x, gy0 + gh / 2, true);
+    }
+    int prevCpuY = -1, prevGpuY = -1;
     for (int i = 0; i < gw; ++i) {
         const int idx = (sweepX_ + (i * SCOPE_W) / gw) % SCOPE_W;
         const int yc = gy0 + gh - 1 - static_cast<int>((static_cast<float>(cpuHist_[idx]) / 100.0f) * (gh - 1));
         const int yg = gy0 + gh - 1 - static_cast<int>((static_cast<float>(gpuHist_[idx]) / 100.0f) * (gh - 1));
-        gfx.setPixel(gx0 + i, yc, true);
-        if (prevCpuY >= 0) gfx.drawLine(gx0 + i - 1, prevCpuY, gx0 + i, yc, true);
+        if (g4) {
+            if (prevGpuY >= 0) gfx.drawLineGray(gx0 + i - 1, prevGpuY, gx0 + i, yg, GfxCanvas::GRAY_2);
+            else               gfx.setPixelGray(gx0 + i, yg, GfxCanvas::GRAY_2);
+            if (prevCpuY >= 0) gfx.drawLineGray(gx0 + i - 1, prevCpuY, gx0 + i, yc, GfxCanvas::GRAY_3);
+            else               gfx.setPixelGray(gx0 + i, yc, GfxCanvas::GRAY_3);
+        } else {
+            gfx.setPixel(gx0 + i, yc, true);
+            if (prevCpuY >= 0) gfx.drawLine(gx0 + i - 1, prevCpuY, gx0 + i, yc, true);
+            if (((i >> 1) & 1) == 0) gfx.setPixel(gx0 + i, yg, true);
+        }
         prevCpuY = yc;
-        // GPU dashed trace
-        if (((i >> 1) & 1) == 0) gfx.setPixel(gx0 + i, yg, true);
+        prevGpuY = yg;
     }
 
     // Bottom footer (3x5 ASCII only)

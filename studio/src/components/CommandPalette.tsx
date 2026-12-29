@@ -24,6 +24,7 @@ interface CommandPaletteProps {
   skin: StudioSkin;
   mode: TransportMode;
   connected: boolean;
+  grayMode?: number;
   onSelectApp: (appId: number) => void;
   onSelectNav: (tab: NavTab) => void;
   onToggleSkin: () => void;
@@ -41,6 +42,7 @@ export function CommandPalette({
   skin,
   mode,
   connected,
+  grayMode,
   onSelectApp,
   onSelectNav,
   onToggleSkin,
@@ -84,10 +86,10 @@ export function CommandPalette({
         <Command.Empty>没有找到匹配的命令。</Command.Empty>
 
         <Command.Group heading="快捷动作">
-          <Command.Item onSelect={() => run(() => onSendCmd('B:1', '试播莱茵开机大片'))}>
+          <Command.Item onSelect={() => run(() => onSendCmd('B:1', '试播开机动画'))}>
             <span className="flex items-center gap-2">
               <Play className="h-4 w-4" />
-              试播莱茵开机大片
+              试播开机动画
             </span>
             <span className="font-mono text-[11px] opacity-60">B:1</span>
           </Command.Item>
@@ -97,6 +99,22 @@ export function CommandPalette({
               试播当前页亮屏动效
             </span>
             <span className="font-mono text-[11px] opacity-60">W:1</span>
+          </Command.Item>
+          <Command.Item
+            onSelect={() =>
+              run(() =>
+                onSendCmd(
+                  grayMode === 0 ? 'G:1' : 'G:0',
+                  grayMode === 0 ? '已切换至 4-GRAY 真四级灰度' : '已切换至 1-BIT 60FPS 模式',
+                ),
+              )
+            }
+          >
+            <span className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[var(--teal)]" />
+              切换四级灰度 / 1-BIT（当前：{grayMode === 0 ? '1-BIT' : '4-GRAY'}）
+            </span>
+            <span className="font-mono text-[11px] opacity-60">{grayMode === 0 ? 'G:1' : 'G:0'}</span>
           </Command.Item>
           <Command.Item onSelect={() => run(onToggleSkin)}>
             <span className="flex items-center gap-2">
@@ -140,20 +158,22 @@ export function CommandPalette({
 
         <Command.Group heading="跳转工作台视图">
           <Command.Item onSelect={() => run(() => onSelectNav('dashboard'))}>
-            <span className="flex items-center gap-2"><MonitorPlay className="h-4 w-4" />实时交互台</span>
+            <span className="flex items-center gap-2"><MonitorPlay className="h-4 w-4" />屏幕镜像</span>
           </Command.Item>
           <Command.Item onSelect={() => run(() => onSelectNav('layout'))}>
-            <span className="flex items-center gap-2"><LayoutGrid className="h-4 w-4" />页面与布局编排</span>
+            <span className="flex items-center gap-2"><LayoutGrid className="h-4 w-4" />设备设置</span>
           </Command.Item>
           <Command.Item onSelect={() => run(() => onSelectNav('companion'))}>
-            <span className="flex items-center gap-2"><Radio className="h-4 w-4" />伴侣与音频中心</span>
+            <span className="flex items-center gap-2"><Radio className="h-4 w-4" />电脑联动</span>
+          </Command.Item>
+          <Command.Item onSelect={() => run(() => onSelectNav('hardware'))}>
+            <span className="flex items-center gap-2"><Cpu className="h-4 w-4" />传感与接口</span>
           </Command.Item>
           <Command.Item onSelect={() => run(() => onSelectNav('flash'))}>
-            <span className="flex items-center gap-2"><HardDriveUpload className="h-4 w-4" />固件与素材工坊</span>
+            <span className="flex items-center gap-2"><HardDriveUpload className="h-4 w-4" />刷机与视频</span>
           </Command.Item>
           <Command.Item onSelect={() => run(() => onSelectNav('diagnostics'))}>
-            <span className="flex items-center gap-2"><Activity className="h-4 w-4" />硬件诊断与雷达台</span>
-            <Cpu className="h-3.5 w-3.5 opacity-50" />
+            <span className="flex items-center gap-2"><Activity className="h-4 w-4" />自检与雷达</span>
           </Command.Item>
         </Command.Group>
       </Command.List>

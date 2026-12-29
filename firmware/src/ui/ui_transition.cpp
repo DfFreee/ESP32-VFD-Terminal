@@ -79,19 +79,24 @@ static inline bool frostSample(const uint8_t* buf, int x, int y) {
 // capture / control
 // ---------------------------------------------------------------------------
 void UiTransitionEngine::captureFrom(const uint8_t* fb) {
-    if (fb) memcpy(fbFrom_, fb, FRAME_BYTES);
+    if (fb) { memcpy(fbFrom_, fb, FRAME_BYTES); memcpy(fbFromLsb_, fb, FRAME_BYTES); }
 }
 void UiTransitionEngine::captureTo(const uint8_t* fb) {
-    if (fb) memcpy(fbTo_, fb, FRAME_BYTES);
+    if (fb) { memcpy(fbTo_, fb, FRAME_BYTES); memcpy(fbToLsb_, fb, FRAME_BYTES); }
 }
 void UiTransitionEngine::captureFromCanvas(GfxCanvas& g) {
     memcpy(fbFrom_, &g.raw()[0][0], FRAME_BYTES);
+    if (g.rawLsb()) memcpy(fbFromLsb_, &(*g.rawLsb())[0][0], FRAME_BYTES);
+    else            memcpy(fbFromLsb_, &g.raw()[0][0], FRAME_BYTES);
 }
 void UiTransitionEngine::captureToCanvas(GfxCanvas& g) {
     memcpy(fbTo_, &g.raw()[0][0], FRAME_BYTES);
+    if (g.rawLsb()) memcpy(fbToLsb_, &(*g.rawLsb())[0][0], FRAME_BYTES);
+    else            memcpy(fbToLsb_, &g.raw()[0][0], FRAME_BYTES);
 }
 void UiTransitionEngine::copyToCanvas(GfxCanvas& gfx) {
     memcpy(&gfx.raw()[0][0], fbTo_, FRAME_BYTES);
+    if (gfx.rawLsb()) memcpy(&(*gfx.rawLsb())[0][0], gfx.grayEnabled() ? fbToLsb_ : fbTo_, FRAME_BYTES);
 }
 
 void UiTransitionEngine::clear() {
@@ -128,14 +133,14 @@ void UiTransitionEngine::beginThemeToLone(uint32_t nowMs, const Hooks& hooks) {
     clear();
     mode_ = Mode::THEME_TO_LONE;
     startMs_ = nowMs;
-    durationMs_ = 1100;
+    durationMs_ = 420; // #FW-37: 60FPS (~25 frames) pure-integer 4-level phosphor scan curtain
     hooks_ = hooks;
 }
 void UiTransitionEngine::beginThemeToM3e(uint32_t nowMs, const Hooks& hooks) {
     clear();
     mode_ = Mode::THEME_TO_M3E;
     startMs_ = nowMs;
-    durationMs_ = 950;
+    durationMs_ = 420; // #FW-37: 60FPS (~25 frames) pure-integer 4-level phosphor scan curtain
     hooks_ = hooks;
 }
 void UiTransitionEngine::beginPageSwitch(uint8_t targetApp, int8_t dir, uint8_t pageAnimMode,
@@ -242,10 +247,13 @@ static void composeDiagonalReveal(GfxCanvas& gfx, const uint8_t* target, const u
 }
 
 // three-band parallax slide; dir=+1 right dial (target enters from right, old exits left)
-static void composeParallax(GfxCanvas& gfx, const uint8_t* from, const uint8_t* to,
+// #FW-38A: full dual-plane 2-bit parallax (preserves 4-level gray during mid-slide!)
+static void composeParallax(GfxCanvas& gfx, const uint8_t* from, const uint8_t* fromLsb,
+                            const uint8_t* to, const uint8_t* toLsb,
                             float p, int8_t dir, bool frostOld) {
     const int d = (dir >= 0) ? 1 : -1;
     const float e = UiTransitionEngine::easeOutCubic(p);
+    const bool g4 = gfx.grayEnabled();
     for (int y = 0; y < GfxCanvas::H; ++y) {
         const float speed = (y <= 15) ? 1.15f : ((y <= 48) ? 1.0f : 0.85f);
         const int moveOld = static_cast<int>(lroundf(static_cast<float>(GfxCanvas::W) * speed * e));
@@ -253,14 +261,16 @@ static void composeParallax(GfxCanvas& gfx, const uint8_t* from, const uint8_t* 
         for (int x = 0; x < GfxCanvas::W; ++x) {
             const int sxNew = x - d * moveNew;
             const int sxOld = x + d * moveOld;
-            bool on = false;
+            uint8_t lv = 0;
             if (sxNew >= 0 && sxNew < GfxCanvas::W) {
-                on = UiTransitionEngine::getPix(to, sxNew, y);
+                lv = static_cast<uint8_t>((UiTransitionEngine::getPix(to, sxNew, y) ? 2u : 0u) |
+                                          ((g4 && toLsb && UiTransitionEngine::getPix(toLsb, sxNew, y)) ? 1u : 0u));
             } else if (sxOld >= 0 && sxOld < GfxCanvas::W) {
-                on = UiTransitionEngine::getPix(from, sxOld, y);
-                if (frostOld) on = (UiTransitionEngine::checkerFrost(x, y) ? !on : on);
+                lv = static_cast<uint8_t>((UiTransitionEngine::getPix(from, sxOld, y) ? 2u : 0u) |
+                                          ((g4 && fromLsb && UiTransitionEngine::getPix(fromLsb, sxOld, y)) ? 1u : 0u));
+                if (frostOld) lv = UiTransitionEngine::checkerFrost(x, y) ? static_cast<uint8_t>(lv ^ 3u) : lv;
             }
-            gfx.setPixel(x, y, on);
+            gfx.setPixelGray(x, y, lv);
         }
     }
 }
@@ -684,8 +694,13 @@ void UiTransitionEngine::renderBootRhine(GfxCanvas& gfx, float t, uint32_t nowMs
                     const int off = static_cast<int>(lroundf(bxv / 234.0f * 38.0f));
                     const int bx = 4 + off;
                     if (line == 0) gfx.drawText(bx, 1, bl[0], 1, true);
-                    else if (line == 1) LoneTrailKit::drawMicro35(gfx, bx, 10, bl[1], true);
-                    else LoneTrailKit::drawMicro35(gfx, bx, 17, bl[2], true);
+                    else if (line == 1) {
+                        if (gfx.grayEnabled()) gfx.drawText35Gray(bx, 10, bl[1], GfxCanvas::GRAY_2, 4);
+                        else LoneTrailKit::drawMicro35(gfx, bx, 10, bl[1], true);
+                    } else {
+                        if (gfx.grayEnabled()) gfx.drawText35Gray(bx, 17, bl[2], GfxCanvas::GRAY_1, 4);
+                        else LoneTrailKit::drawMicro35(gfx, bx, 17, bl[2], true);
+                    }
                 }
             }
         }
@@ -697,7 +712,8 @@ void UiTransitionEngine::renderBootRhine(GfxCanvas& gfx, float t, uint32_t nowMs
                 char pbuf[22];
                 for (int i = 0; i < nP && i < 20; ++i) pbuf[i] = pfull[i];
                 pbuf[nP < 20 ? nP : 20] = '\0';
-                LoneTrailKit::drawMicro35(gfx, 155, 56, pbuf, true);
+                if (gfx.grayEnabled()) gfx.drawText35Gray(155, 56, pbuf, GfxCanvas::GRAY_2, 4);
+                else LoneTrailKit::drawMicro35(gfx, 155, 56, pbuf, true);
                 if (nP >= 20) gfx.fillRect(243, 58, 6, 2, true);
             }
         }
@@ -943,101 +959,85 @@ void UiTransitionEngine::renderBootRhine(GfxCanvas& gfx, float t, uint32_t nowMs
 
 
 // ---------------------------------------------------------------------------
-// Mode 2A: THEME_TO_LONE (~1100ms, M3E -> Lone narrative)
+// Mode 2A/2B (#FW-37): 60FPS (~25 frames, 420ms) pure-integer bidirectional
+// 4-level phosphor scan curtain transition (ZERO sqrtf/atan2f/sinf per pixel!).
+//   - L3 sharp 2px leading scan bar
+//   - L2 -> L1 glowing phosphor trail
+//   - Old frame decays L3->L2->L1->L0 ahead of curtain; new frame reveals L0->L1->L2->L3
+//   - 1-BIT mode (grayMode==0): equally silky 60FPS scan bar + ordered Bayer feather
 // ---------------------------------------------------------------------------
-void UiTransitionEngine::renderThemeToLone(GfxCanvas& gfx, float t, uint32_t nowMs) {
-    if (t < 220.0f) {
-        // 0..220ms: old M3E frosted with 1-bit checker, wiped away left -> right
-        const float p = clamp01(t / 220.0f);
-        const int wipeX = static_cast<int>(lroundf(p * 252.0f));
-        gfx.clear(false);
-        for (int y = 0; y < GfxCanvas::H; ++y) {
-            for (int x = 0; x < GfxCanvas::W; ++x) {
+static inline uint8_t getPixGray(const uint8_t* msb, const uint8_t* lsb, int x, int y) {
+    const int idx = (y >> 3) * GfxCanvas::W + x;
+    const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
+    return static_cast<uint8_t>(((msb[idx] & mask) ? 2u : 0u) | ((lsb[idx] & mask) ? 1u : 0u));
+}
+
+void UiTransitionEngine::renderScanCurtain(GfxCanvas& gfx, float p, bool leftToRight) {
+    const float ease = easeOutCubic(clamp01(p));
+    const int span = GfxCanvas::W + 24;
+    const int headX = leftToRight
+        ? (-12 + static_cast<int>(lroundf(ease * static_cast<float>(span))))
+        : (GfxCanvas::W + 11 - static_cast<int>(lroundf(ease * static_cast<float>(span))));
+    const bool g4 = gfx.grayEnabled() && (gfx.rawLsb() != nullptr);
+
+    gfx.clear(false);
+    for (int y = 0; y < GfxCanvas::H; ++y) {
+        const uint8_t bRow = static_cast<uint8_t>((y & 3) * 4);
+        (void)bRow;
+        for (int x = 0; x < GfxCanvas::W; ++x) {
+            // signed distance behind the moving curtain front (>0 = new side, <0 = old side)
+            const int d = leftToRight ? (headX - x) : (x - headX);
+            const int ad = (d >= 0) ? d : -d;
+            if (g4) {
+                uint8_t lv = 0;
+                if (ad <= 1) {
+                    lv = 3; // sharp 2px L3 phosphor scan bar
+                } else if (d > 1) {
+                    // Revealed NEW theme: soft phosphor trail settling into exact target level
+                    const uint8_t tgt = getPixGray(fbTo_, fbToLsb_, x, y);
+                    if (d <= 5)      lv = (tgt < 2) ? 2 : tgt;
+                    else if (d <= 10) lv = (tgt < 1) ? 1 : tgt;
+                    else if (d <= 14) lv = (tgt > 1 && d <= 12) ? static_cast<uint8_t>(tgt - 1) : tgt;
+                    else             lv = tgt;
+                } else {
+                    // Decaying OLD theme ahead of curtain: L3->L2->L1->L0
+                    const uint8_t oldLv = getPixGray(fbFrom_, fbFromLsb_, x, y);
+                    if (ad <= 4)       lv = (oldLv > 0) ? 1 : 0;
+                    else if (ad <= 9)  lv = (oldLv > 1) ? static_cast<uint8_t>(oldLv - 1) : oldLv;
+                    else               lv = oldLv;
+                }
+                if (lv) gfx.setPixelGray(x, y, lv);
+            } else {
                 bool on = false;
-                if (x >= wipeX) on = frostSample(fbFrom_, x, y);
-                if (x == wipeX && wipeX < GfxCanvas::W) on = true;
-                gfx.setPixel(x, y, on);
+                if (ad <= 1) {
+                    on = true; // crisp 2px 1-bit scan bar
+                } else if (d > 1) {
+                    on = getPix(fbTo_, x, y);
+                    if (d <= 6 && !on && (((x + y) & 3) == 0)) on = true;
+                } else {
+                    on = getPix(fbFrom_, x, y);
+                    if (ad <= 5 && on && (((x ^ y) & 1) == 0)) on = false;
+                }
+                if (on) gfx.setPixel(x, y, true);
             }
         }
-    } else if (t < 720.0f) {
-        // 220..720ms: fast ∞ single stroke 0.92 + outer dual orbit tracks + RHINE . LAB
-        const float p = clamp01((t - 220.0f) / 500.0f);
-        gfx.clear(false);
-        drawMotionStars(gfx, p, nowMs);
-        LoneTrailKit::drawDualOrbitScan(gfx, 126, 31, p, 1.0f);
-        LoneTrailKit::drawRhineInfinityLogo(gfx, 126, 26, 0.92f, p, p >= 0.76f, true);
-        if (p >= 0.55f) drawRhineWordmark(gfx, 50);
-    } else {
-        // 720..1100ms: 45° decrypt reveal + 4 inverse bars + stars + decrypt sound
-        const float r = clamp01((t - 720.0f) / 380.0f);
-        if (!decryptFired_) {
-            decryptFired_ = true;
-            if (hooks_.decrypt) hooks_.decrypt();
-        }
-        const int maxC = (GfxCanvas::W - 1) + static_cast<int>(lroundf(static_cast<float>(GfxCanvas::H - 1) * 0.55f));
-        composeDiagonalReveal(gfx, fbTo_, nullptr, r * static_cast<float>(maxC + 12), false,
-                              true, r, 1, true, r, true, nowMs);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Mode 2B: THEME_TO_M3E (~950ms, Lone -> M3E Muelsyse droplet ripple dissolve)
-// ---------------------------------------------------------------------------
-void UiTransitionEngine::renderThemeToM3e(GfxCanvas& gfx, float t, uint32_t nowMs) {
-    if (t < 210.0f) {
-        // 0..210ms: bright white droplet with 1px pure-black moat accelerating from y=2 to center (126,31)
-        memcpy(&gfx.raw()[0][0], fbFrom_, FRAME_BYTES);
-        const float p = clamp01(t / 210.0f);
-        const int dy = 2 + static_cast<int>(lroundf(29.0f * p * p));
-        gfx.fillCircle(126, dy, 6, false); // pure-black moat
-        gfx.fillCircle(126, dy, 4, true);  // bright white drop
-        gfx.setPixel(125, dy - 1, false);
-        gfx.drawVLine(126, dy - 9, 5, true);
-        if (p > 0.85f) {
-            gfx.setPixel(121, 31, true); gfx.setPixel(131, 31, true);
-            gfx.setPixel(126, 26, true); gfx.setPixel(126, 36, true);
-        }
-    } else if (t < 760.0f) {
-        // 210..760ms: double organic ripple rings r1 0->145, r2=r1-14, dist<r1 => fbTo
-        if (!dropFired_) {
-            dropFired_ = true;
-            if (hooks_.drop) hooks_.drop();
-        }
-        const float p = clamp01((t - 210.0f) / 550.0f);
-        const float r1 = 145.0f * p;
-        const float r2 = (r1 > 14.0f) ? (r1 - 14.0f) : 0.0f;
-        const float tt = static_cast<float>(nowMs) * 0.01f;
-        for (int y = 0; y < GfxCanvas::H; ++y) {
-            for (int x = 0; x < GfxCanvas::W; ++x) {
-                const float dx = static_cast<float>(x - 126);
-                const float dy = static_cast<float>(y - 31);
-                const float dist = sqrtf(dx * dx + dy * dy);
-                const float theta = atan2f(dy, dx);
-                const float organic = 2.2f * sinf(6.0f * theta + tt);
-                const float d = dist + organic;
-                bool on = getPix(fbTo_, x, y);
-                if (d >= r1) on = getPix(fbFrom_, x, y);
-                // outer 2px crystal bright ring + inner tail ring
-                if (r1 > 2.0f && fabsf(d - r1) <= 1.35f) on = true;
-                if (r2 > 2.0f && fabsf(d - r2) <= 0.75f && ((x + y) & 1) == 0) on = true;
-                // scattered droplet highlights just outside outer ring
-                if (r1 > 12.0f && fabsf(d - (r1 + 3.0f)) <= 0.6f && ((x * 7 + y * 13) % 29) == 0) on = true;
-                gfx.setPixel(x, y, on);
-            }
-        }
-    } else {
-        // 760..950ms: outer wave gently dissipates at edge, complete fbTo
-        copyToCanvas(gfx);
-        const float p = clamp01((t - 760.0f) / 190.0f);
-        if (p < 0.75f) {
-            // fading edge glints near screen corners
-            const int a = static_cast<int>(lroundf(10.0f * (1.0f - p)));
-            gfx.drawHLine(2, 2, a, true);
-            gfx.drawHLine(GfxCanvas::W - 2 - a, 2, a, true);
-            gfx.drawHLine(2, GfxCanvas::H - 3, a, true);
-            gfx.drawHLine(GfxCanvas::W - 2 - a, GfxCanvas::H - 3, a, true);
-        }
+void UiTransitionEngine::renderThemeToLone(GfxCanvas& gfx, float t, uint32_t) {
+    if (!decryptFired_ && t >= 120.0f) {
+        decryptFired_ = true;
+        if (hooks_.decrypt) hooks_.decrypt();
     }
+    renderScanCurtain(gfx, t / static_cast<float>(durationMs_ ? durationMs_ : 420UL), true);
+}
+
+void UiTransitionEngine::renderThemeToM3e(GfxCanvas& gfx, float t, uint32_t) {
+    if (!dropFired_ && t >= 120.0f) {
+        dropFired_ = true;
+        if (hooks_.drop) hooks_.drop();
+    }
+    renderScanCurtain(gfx, t / static_cast<float>(durationMs_ ? durationMs_ : 420UL), false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1121,13 +1121,18 @@ void UiTransitionEngine::renderPageSwitch(GfxCanvas& gfx, float t, uint32_t nowM
                                           const DeviceSettings& cfg) {
     (void)cfg; (void)nowMs;
     gfx.clear(false);
+    const bool g4 = gfx.grayEnabled();
+    auto toGray = [&](int x, int y) -> uint8_t {
+        return static_cast<uint8_t>((getPix(fbTo_, x, y) ? 2u : 0u) |
+                                    ((g4 && getPix(fbToLsb_, x, y)) ? 1u : 0u));
+    };
     if (!loneTheme_) {
-        // M3E ~250ms soft Q-bounce three-layer parallax horizontal slide (unchanged)
+        // M3E ~250ms soft Q-bounce three-layer dual-plane 2-bit parallax slide (#FW-38A)
         const float p = clamp01(t / 250.0f);
-        composeParallax(gfx, fbFrom_, fbTo_, p, dir_, false);
+        composeParallax(gfx, fbFrom_, fbFromLsb_, fbTo_, fbToLsb_, p, dir_, false);
         return;
     }
-    // ---- 灵感 B · 建筑分拍自建 · 320ms 4 beats ----
+    // ---- 灵感 B · 建筑分拍自建 · 320ms 4 beats (full 2-bit grayscale preserved!) ----
     const float p = clamp01(t / 320.0f);
     const int d = (dir_ >= 0) ? 1 : -1;
     auto uOf = [&](int x) -> float {
@@ -1135,13 +1140,16 @@ void UiTransitionEngine::renderPageSwitch(GfxCanvas& gfx, float t, uint32_t nowM
                      : (1.0f - static_cast<float>(x) / static_cast<float>(GfxCanvas::W - 1));
     };
     if (p < 0.16f) {
-        // Beat 0 (0..50ms): invert two thin horizontal bands y=14..18 & y=45..48 on old page for 1-2 frames, then clean clear
+        // Beat 0 (0..50ms): invert two thin horizontal bands y=14..18 & y=45..48 on old dual-plane page
         if (p < 0.10f) {
             memcpy(&gfx.raw()[0][0], fbFrom_, FRAME_BYTES);
+            if (g4 && gfx.rawLsb()) memcpy(&(*gfx.rawLsb())[0][0], fbFromLsb_, FRAME_BYTES);
             for (int y = 14; y <= 18; ++y)
-                for (int x = 0; x < GfxCanvas::W; ++x) gfx.xorPixel(x, y);
+                for (int x = 0; x < GfxCanvas::W; ++x)
+                    gfx.setPixelGray(x, y, static_cast<uint8_t>(gfx.getPixelGray(x, y) ^ (g4 ? 3u : 2u)));
             for (int y = 45; y <= 48; ++y)
-                for (int x = 0; x < GfxCanvas::W; ++x) gfx.xorPixel(x, y);
+                for (int x = 0; x < GfxCanvas::W; ++x)
+                    gfx.setPixelGray(x, y, static_cast<uint8_t>(gfx.getPixelGray(x, y) ^ (g4 ? 3u : 2u)));
         }
         return;
     }
@@ -1150,6 +1158,7 @@ void UiTransitionEngine::renderPageSwitch(GfxCanvas& gfx, float t, uint32_t nowM
         bootBuildSkeleton(fbTo_, fbFrom_);
         skeletonBuilt_ = true;
     }
+    const uint8_t skelLv = g4 ? GfxCanvas::GRAY_1 : GfxCanvas::GRAY_3;
     if (p < 0.45f) {
         // Beat 1 (50..145ms): skeleton self-build from cached thin 1px lines + 1px vertical guide sweeping along dir
         const float q = easeOutCubic((p - 0.16f) / 0.29f);
@@ -1157,62 +1166,58 @@ void UiTransitionEngine::renderPageSwitch(GfxCanvas& gfx, float t, uint32_t nowM
                                 : static_cast<int>(lroundf((1.0f - q) * (GfxCanvas::W - 1)));
         for (int y = 0; y < GfxCanvas::H; ++y) {
             for (int x = 0; x < GfxCanvas::W; ++x) {
-                if (getPix(fbFrom_, x, y) && uOf(x) <= q + 0.012f) gfx.setPixel(x, y, true);
+                if (getPix(fbFrom_, x, y) && uOf(x) <= q + 0.012f) gfx.setPixelGray(x, y, skelLv);
             }
         }
-        gfx.drawVLine(front, 0, GfxCanvas::H, true);
+        gfx.drawVLineGray(front, 0, GfxCanvas::H, GfxCanvas::GRAY_3);
         return;
     }
-    // ensure skeleton exists in fbFrom_ for beats 2/3 (if entry skipped beat1, compute now)
-    // (fbFrom_ old page is no longer needed after beat 0)
     if (p < 0.76f) {
         // Beat 2 (145..245ms): core y=12..49 unlocked by 4px solid decryption front sweeping along dir
-        // skeleton was computed in fbFrom_ during beat 1; if absent compute cheaply
         const float q = easeOutCubic(clamp01((p - 0.45f) / 0.31f));
         const float qi = q;
-        const float qe = qi <= 0.0f ? 0.0f : (qi >= 1.0f ? 1.0f : (qi < 0.5f ? 4.0f * qi * qi * qi : 1.0f - powf(-2.0f * qi + 2.0f, 3.0f) * 0.5f));
-        const float q2 = qe;
+        const float q2 = qi <= 0.0f ? 0.0f : (qi >= 1.0f ? 1.0f : (qi < 0.5f ? 4.0f * qi * qi * qi : 1.0f - powf(-2.0f * qi + 2.0f, 3.0f) * 0.5f));
         const int raw = static_cast<int>(lroundf(q2 * static_cast<float>(GfxCanvas::W + 3))) - 2;
         int fx = d > 0 ? raw : (GfxCanvas::W - 1 - raw);
         if (fx < 1) fx = 1;
         if (fx > GfxCanvas::W - 3) fx = GfxCanvas::W - 3;
         for (int y = 0; y < GfxCanvas::H; ++y) {
             for (int x = 0; x < GfxCanvas::W; ++x) {
-                bool on = false;
+                uint8_t lv = 0;
                 if (y >= 12 && y <= 49) {
-                    if (uOf(x) <= q2 + 0.002f) on = getPix(fbTo_, x, y);
-                    else if (getPix(fbFrom_, x, y)) on = true;
+                    if (uOf(x) <= q2 + 0.002f) lv = toGray(x, y);
+                    else if (getPix(fbFrom_, x, y)) lv = skelLv;
                 } else if (getPix(fbFrom_, x, y)) {
-                    on = true;
+                    lv = skelLv;
                 }
-                gfx.setPixel(x, y, on);
+                gfx.setPixelGray(x, y, lv);
             }
         }
         for (int y = 0; y < GfxCanvas::H; ++y) {
             for (int k = -1; k <= 2; ++k) {
                 const int xx = fx + k;
-                if (xx >= 0 && xx < GfxCanvas::W) gfx.setPixel(xx, y, true);
+                if (xx >= 0 && xx < GfxCanvas::W) gfx.setPixelGray(xx, y, GfxCanvas::GRAY_3);
             }
         }
         return;
     }
-    // Beat 3 (245..320ms): top/bottom details & precision ticks settle; engine copies fbTo_ exactly at 320ms
+    // Beat 3 (245..320ms): top/bottom details & precision ticks settle; engine copies fbTo_/fbToLsb_ at 320ms
     const float q = clamp01((p - 0.76f) / 0.24f);
     const float qTop = easeOutCubic(clamp01(q * 1.15f));
     const float qBot = easeOutCubic(clamp01((q - 0.12f) / 0.88f));
     for (int y = 0; y < GfxCanvas::H; ++y) {
         for (int x = 0; x < GfxCanvas::W; ++x) {
-            bool on = false;
+            uint8_t lv = 0;
             if (y >= 12 && y <= 49) {
-                on = getPix(fbTo_, x, y);
+                lv = toGray(x, y);
             } else if (y <= 11) {
-                if (uOf(x) <= qTop + 0.002f) on = getPix(fbTo_, x, y);
-                else if (getPix(fbFrom_, x, y)) on = true;
+                if (uOf(x) <= qTop + 0.002f) lv = toGray(x, y);
+                else if (getPix(fbFrom_, x, y)) lv = skelLv;
             } else {
-                if (uOf(x) <= qBot + 0.002f) on = getPix(fbTo_, x, y);
-                else if (getPix(fbFrom_, x, y)) on = true;
+                if (uOf(x) <= qBot + 0.002f) lv = toGray(x, y);
+                else if (getPix(fbFrom_, x, y)) lv = skelLv;
             }
-            gfx.setPixel(x, y, on);
+            gfx.setPixelGray(x, y, lv);
         }
     }
 }

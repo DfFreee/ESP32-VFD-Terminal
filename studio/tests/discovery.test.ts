@@ -6,7 +6,7 @@ describe('4-tier device discovery helpers (#EXE-01B)', () => {
   it('filters virtual adapters and prioritizes physical private /24 subnets', () => {
     const fake = {
       'VMware Network Adapter VMnet8': [{ family: 'IPv4', internal: false, address: '192.168.41.1' }],
-      Tailscale: [{ family: 'IPv4', internal: false, address: '100.90.245.21' }],
+      Tailscale: [{ family: 'IPv4', internal: false, address: '100.64.0.10' }],
       'vEthernet (WSL)': [{ family: 'IPv4', internal: false, address: '172.29.16.1' }],
       WLAN: [{ family: 'IPv4', internal: false, address: '192.168.31.105' }],
       '本地连接* 10': [{ family: 'IPv4', internal: false, address: '192.168.137.1' }],
@@ -20,7 +20,7 @@ describe('4-tier device discovery helpers (#EXE-01B)', () => {
     const sample = [
       'Interface: 192.168.137.1 --- 0xc',
       '  Internet Address      Physical Address      Type',
-      '  192.168.137.97        44-7b-30-f6-d5-98     dynamic',
+      '  192.168.137.97        44-7b-30-00-00-01     dynamic',
       '  192.168.137.255       ff-ff-ff-ff-ff-ff     static',
       '  224.0.0.22            01-00-5e-00-00-16     static',
       '  169.254.12.34         aa-bb-cc-dd-ee-ff     dynamic',

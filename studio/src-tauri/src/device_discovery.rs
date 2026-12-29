@@ -509,7 +509,7 @@ mod tests {
         let sample = "\
 Interface: 192.168.137.1 --- 0xc
   Internet Address      Physical Address      Type
-  192.168.137.97        44-7b-30-f6-d5-98     dynamic
+  192.168.137.97        44-7b-30-00-00-01     dynamic
   192.168.137.255       ff-ff-ff-ff-ff-ff     static
   224.0.0.22            01-00-5e-00-00-16     static
   169.254.12.34         aa-bb-cc-dd-ee-ff     dynamic
@@ -549,7 +549,7 @@ Interface: 192.168.137.1 --- 0xc
         let arp = [
             ArpEntry {
                 ip: Ipv4Addr::new(192, 168, 137, 88),
-                mac: "44-7b-30-f6-d5-98".into(),
+                mac: "44-7b-30-00-00-01".into(),
                 is_espressif: true,
             },
             ArpEntry {
@@ -558,9 +558,9 @@ Interface: 192.168.137.1 --- 0xc
                 is_espressif: false,
             },
         ];
-        let out = merge_and_sort_candidates(&mdns, Some(Ipv4Addr::new(192, 168, 137, 63)), &arp);
+        let out = merge_and_sort_candidates(&mdns, Some(Ipv4Addr::new(192, 168, 137, 100)), &arp);
         assert_eq!(out[0], (Ipv4Addr::new(192, 168, 137, 88), "mdns"));
-        assert_eq!(out[1], (Ipv4Addr::new(192, 168, 137, 63), "last"));
+        assert_eq!(out[1], (Ipv4Addr::new(192, 168, 137, 100), "last"));
         assert_eq!(out[2], (Ipv4Addr::new(192, 168, 137, 42), "arp"));
         assert_eq!(out[3], (Ipv4Addr::new(192, 168, 4, 1), "ap"));
         assert_eq!(out.len(), 4);
@@ -575,7 +575,7 @@ Ethernet adapter VMware Network Adapter VMnet8:
 
 Unknown adapter Tailscale:
 
-   IPv4 Address. . . . . . . . . . . : 100.90.245.21
+   IPv4 Address. . . . . . . . . . . : 100.64.0.10
 
 Ethernet adapter vEthernet (WSL):
 

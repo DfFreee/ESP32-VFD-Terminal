@@ -1,8 +1,160 @@
 #include "apps/app_clock.h"
+#include "apps/clock_earth_horizon.h"
 #include "ui/m3e_kit.h"
 #include "ui/lone_trail_kit.h"
 #include <math.h>
 #include <stdio.h>
+
+AppClock::PcDashGetter AppClock::pcDashGetter_ = nullptr;
+AppClock::ShortEmpFn AppClock::shortEmpFn_ = nullptr;
+AppClock::PcAutoDashFn AppClock::pcAutoDashFn_ = nullptr;
+static EarthHorizonRenderer gEarthHorizon;
+
+bool AppClock::setLiveEarthClouds(const uint8_t* data, size_t len, uint32_t nowMs) {
+    return gEarthHorizon.setLiveClouds(data, len, nowMs);
+}
+bool AppClock::liveEarthCloudsOk(uint32_t nowMs) {
+    return gEarthHorizon.liveCloudsOk(nowMs);
+}
+uint32_t AppClock::liveEarthCloudsAgeSec(uint32_t nowMs) {
+    return gEarthHorizon.liveCloudsAgeSec(nowMs);
+}
+float AppClock::earthLonForTzSec(int32_t tzSec) {
+    return EarthHorizonRenderer::lonForTzOffsetSec(tzSec);
+}
+
+static void drawOflGrayClock(GfxCanvas& gfx, const RhineOflFont& font, const char* txt, int x, int y, uint8_t lv) {
+    uint8_t tmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+    GfxCanvas sg(tmp);
+    LoneTrailKit::drawOflText(sg, font, txt, x, y, true);
+    const int y1 = min(GfxCanvas::H, y + static_cast<int>(font.asc) + 8);
+    for (int py = max(0, y - 2); py < y1; ++py) {
+        for (int px = max(0, x - 2); px < GfxCanvas::W; ++px) {
+            if (sg.getPixel(px, py)) {
+                if (gfx.grayEnabled()) gfx.setPixelGray(px, py, lv);
+                else gfx.setPixel(px, py, true);
+            }
+        }
+    }
+}
+
+// Smooth single-line marquee for Chinese/ASCII song titles (NEVER truncated!)
+static void drawClockMarqueeMix(GfxCanvas& gfx, int x, int y, int maxW, const char* txt, uint32_t nowMs, uint8_t lv) {
+    if (!txt || !txt[0] || maxW <= 4) return;
+    const int tw = gfx.measureTextMix(txt);
+    if (tw <= maxW) {
+        if (gfx.grayEnabled()) gfx.drawTextMixClippedGray(x, y, maxW, txt, lv);
+        else gfx.drawTextMixClipped(x, y, maxW, txt, true);
+        return;
+    }
+    const int span = tw - maxW;
+    // 1.2s pause at head -> smooth 24px/s scroll -> 1.6s hold at tail -> loop
+    const uint32_t scrollMs = static_cast<uint32_t>(span * 42);
+    const uint32_t cycleMs = 1200UL + scrollMs + 1600UL;
+    const uint32_t ph = nowMs % cycleMs;
+    int off = 0;
+    if (ph > 1200UL && ph < 1200UL + scrollMs) {
+        off = static_cast<int>(((ph - 1200UL) * static_cast<uint32_t>(span)) / scrollMs);
+    } else if (ph >= 1200UL + scrollMs) {
+        off = span;
+    }
+    uint8_t tmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+    GfxCanvas sg(tmp);
+    const int drawX = x - off;
+    sg.drawTextMixClipped(max(0, drawX < 0 ? 0 : drawX), y, GfxCanvas::W - max(0, drawX), txt, true);
+    if (drawX < 0) {
+        // Render full text onto wide scratch? Use negative-safe manual offset copy via clip window
+        sg.clear(false);
+        const char* p = txt;
+        int penX = drawX;
+        while (*p && penX < x + maxW) {
+            uint8_t ch = static_cast<uint8_t>(*p);
+            char one[5]{};
+            int adv = 0;
+            if (ch < 0x80u) {
+                one[0] = *p++;
+                adv = sg.measureTextWidth(one, 1);
+                if (penX + adv >= x && penX < x + maxW) {
+                    if (penX >= 0) sg.drawText(penX, y + 1, one, 1, true);
+                }
+            } else {
+                int len = (ch >= 0xF0u) ? 4 : ((ch >= 0xE0u) ? 3 : 2);
+                for (int k = 0; k < len && *p; ++k) one[k] = *p++;
+                adv = sg.measureTextMix(one);
+                if (penX + adv >= x && penX < x + maxW) {
+                    if (penX >= 0) sg.drawTextMix(penX, y, one, true);
+                }
+            }
+            penX += adv;
+        }
+    }
+    const int yEnd = min(GfxCanvas::H, y + 12);
+    const int xEnd = min(GfxCanvas::W, x + maxW);
+    for (int py = max(0, y); py < yEnd; ++py) {
+        for (int px = max(0, x); px < xEnd; ++px) {
+            if (sg.getPixel(px, py)) {
+                if (gfx.grayEnabled()) gfx.setPixelGray(px, py, lv);
+                else gfx.setPixel(px, py, true);
+            }
+        }
+    }
+}
+
+static void drawDashAreaWave(GfxCanvas& gfx, int x0, int yBot, int w, int maxH,
+                             const uint8_t* vals, uint8_t n, bool onL1) {
+    if (!vals || n < 2) return;
+    const bool g4 = gfx.grayEnabled();
+    for (int i = 0; i < w; ++i) {
+        const float pos = static_cast<float>(i) * static_cast<float>(n - 1) / static_cast<float>(max(1, w - 1));
+        const int idx = static_cast<int>(pos);
+        const int idx2 = min(static_cast<int>(n - 1), idx + 1);
+        const float frac = pos - static_cast<float>(idx);
+        const float v = vals[idx] * (1.0f - frac) + vals[idx2] * frac;
+        const int h = max(1, static_cast<int>(lroundf((v / 100.0f) * maxH)));
+        const int top = yBot - h;
+        if (g4) {
+            if (h >= 2 && (!onL1 || ((i & 1) == 0))) {
+                gfx.drawVLineGray(x0 + i, top + 1, h - 1, onL1 ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1);
+            }
+            gfx.setPixelGray(x0 + i, top, (onL1 || v > 65.0f) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2);
+        } else {
+            gfx.setPixel(x0 + i, top, true);
+        }
+    }
+}
+
+static void drawCompactWxIcon(GfxCanvas& gfx, int x, int y, uint8_t wmo, bool isDay) {
+    const bool g4 = gfx.grayEnabled();
+    if (wmo == 0) {
+        if (isDay) {
+            if (g4) {
+                gfx.fillCircle(x + 5, y + 3, 2, true);
+                gfx.drawCircleGray(x + 5, y + 3, 4, GfxCanvas::GRAY_1);
+            } else {
+                gfx.fillCircle(x + 5, y + 3, 2, true);
+            }
+        } else {
+            for (int dy = -3; dy <= 3; ++dy) {
+                for (int dx = -3; dx <= 3; ++dx) {
+                    if (dx * dx + dy * dy > 9) continue;
+                    const bool cut = ((dx - 2) * (dx - 2) + (dy + 1) * (dy + 1) < 8);
+                    if (!cut) {
+                        if (g4) gfx.setPixelGray(x + 5 + dx, y + 3 + dy, GfxCanvas::GRAY_3);
+                        else gfx.setPixel(x + 5 + dx, y + 3 + dy, true);
+                    }
+                }
+            }
+        }
+    } else {
+        if (g4) {
+            gfx.fillRoundRectGray(x, y + 2, 11, 5, 2, GfxCanvas::GRAY_2);
+            gfx.fillRoundRectGray(x + 2, y, 6, 4, 2, GfxCanvas::GRAY_3);
+        } else {
+            gfx.fillRoundRect(x, y + 2, 11, 5, 2, true);
+            gfx.fillRoundRect(x + 2, y, 6, 4, 2, true);
+        }
+    }
+}
 
 static const char* const WEEK_NAMES[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
 static const char* const WEEK_NAMES_CN[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
@@ -32,8 +184,8 @@ static const char* wmoCondCn(uint8_t code) {
     return "晴";
 }
 
-static const char* wmoCondEn(uint8_t code) {
-    if (code == 0) return "SUN";
+static const char* wmoCondEn(uint8_t code, bool isDay = true) {
+    if (code == 0) return isDay ? "SUN" : "CLR";
     if (code == 1) return "FAIR";
     if (code == 2) return "CLD";
     if (code == 3) return "OVC";
@@ -145,7 +297,7 @@ void AppClock::seedWeatherFx() {
     }
 }
 
-void AppClock::onEnter(const SensorSnapshot&, const DeviceSettings&) {
+void AppClock::onEnter(const SensorSnapshot&, const DeviceSettings& cfg) {
     digitsPrimed_ = false;
     rl01SlxPrimed_ = false;
     rl01TickPrimed_ = false;
@@ -173,12 +325,45 @@ void AppClock::onEnter(const SensorSnapshot&, const DeviceSettings&) {
     dropSlideActive_ = false;
     agedBallast_.reset();
     agedBallast_.seed(0xC10C4B55UL ^ millis());
+    lastSecSeen_ = 255;
+    secAnchorMs_ = 0;
+    dial1EnterMs_ = (cfg.clockStyle == 1) ? millis() : 0;
+}
+
+uint8_t AppClock::wxDemoIdFromKey(const char* key) {
+    if (!key || !key[0] || strcmp(key, "off") == 0 || strcmp(key, "0") == 0) return 0;
+    if (strcmp(key, "sunny") == 0)       return 2;
+    if (strcmp(key, "clear_night") == 0) return 3;
+    if (strcmp(key, "cloudy") == 0)      return 4;
+    if (strcmp(key, "overcast") == 0)    return 5;
+    if (strcmp(key, "fog") == 0)         return 6;
+    if (strcmp(key, "light_rain") == 0)  return 8;
+    if (strcmp(key, "storm") == 0)       return 13;
+    if (strcmp(key, "light_snow") == 0)  return 15;
+    if (strcmp(key, "heavy_snow") == 0)  return 17;
+    return 0;
+}
+
+const char* AppClock::wxDemoKeyFromId(uint8_t id) {
+    switch (id) {
+        case 2:  return "sunny";
+        case 3:  return "clear_night";
+        case 4:  return "cloudy";
+        case 5:  return "overcast";
+        case 6:  return "fog";
+        case 8:  return "light_rain";
+        case 13: return "storm";
+        case 15: return "light_snow";
+        case 17: return "heavy_snow";
+        default: return "off";
+    }
 }
 
 bool AppClock::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings& cfg) {
     if (ev == WheelEvent::OK_SHORT) {
-        // FW-12: short-press OK cycles the 3 curated M3E dials (3-Layer Weather / Giant Minimal / Dual Climate)
-        cfg.clockStyle = static_cast<uint8_t>((cfg.clockStyle + 1u) % 3u);
+        // #FW-45: M3E has 4 dials (0..3), Rhine/Ark has 3 dials (0..2)
+        const uint8_t count = (cfg.uiTheme == 1) ? 3u : 4u;
+        cfg.clockStyle = static_cast<uint8_t>((cfg.clockStyle + 1u) % count);
         digitsPrimed_ = false;
         return true;
     }
@@ -373,11 +558,11 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
                 const int rw = (cw < 64) ? cw : 64;
                 for (int y = sy0; y < sy0 + sh && y < y1; ++y) {
                     uint8_t rowBuf[64]{};
-                    for (int i = 0; i < rw; ++i) rowBuf[i] = gfx.getPixel(x0 + i, y) ? 1 : 0;
+                    for (int i = 0; i < rw; ++i) rowBuf[i] = gfx.getPixelGray(x0 + i, y);
                     for (int i = 0; i < rw; ++i) {
                         const int src = i - shift;
-                        const bool on = (src >= 0 && src < rw) ? (rowBuf[src] != 0) : false;
-                        gfx.setPixel(x0 + i, y, on);
+                        const uint8_t lv = (src >= 0 && src < rw) ? rowBuf[src] : 0;
+                        gfx.setPixelGray(x0 + i, y, lv);
                     }
                 }
             }
@@ -385,7 +570,7 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
                 const uint32_t h = quickHash(phaseTick * 7UL + k, 0xE31u);
                 const int sx = x0 + static_cast<int>(h % static_cast<uint32_t>(cw));
                 const int sy = y0 + static_cast<int>((h >> 8) % static_cast<uint32_t>(ch));
-                gfx.setPixel(sx, sy, true);
+                gfx.setPixelGray(sx, sy, GfxCanvas::GRAY_3);
             }
         } else if (elMs < 260UL) {
             const bool sagFrame = ((phaseTick % 3UL) == 0);
@@ -393,11 +578,11 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
             for (int y = y0; y < y1; ++y) {
                 for (int x = x0; x < x1; ++x) {
                     if (y == barY) {
-                        if (((x + static_cast<int>(phaseTick)) & 3) != 0) gfx.xorPixel(x, y);
-                    } else if (gfx.getPixel(x, y)) {
+                        if (((x + static_cast<int>(phaseTick)) & 3) != 0) gfx.setPixelGray(x, y, static_cast<uint8_t>(gfx.getPixelGray(x, y) ^ 3u));
+                    } else if (gfx.getPixelGray(x, y) > 0) {
                         const uint32_t h = quickHash(static_cast<uint32_t>(x * 31 + y * 17), phaseTick);
                         if (sagFrame ? ((h & 7u) < 5u) : ((h & 7u) < 2u)) {
-                            gfx.setPixel(x, y, false);
+                            gfx.setPixelGray(x, y, 0);
                         }
                     }
                 }
@@ -405,9 +590,9 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
         } else {
             for (int y = y0; y < y1; y += 2) {
                 for (int x = x0; x < x1; x += 2) {
-                    if (gfx.getPixel(x, y)) {
+                    if (gfx.getPixelGray(x, y) > 0) {
                         const uint32_t h = quickHash(static_cast<uint32_t>(x * 13 + y * 29), phaseTick);
-                        if ((h & 15u) == 0) gfx.setPixel(x, y, false);
+                        if ((h & 15u) == 0) gfx.setPixelGray(x, y, 0);
                     }
                 }
             }
@@ -432,11 +617,11 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
             const int shift = ((h & 8u) ? 1 : -1) * (2 + static_cast<int>((h >> 4) & 1u));
             for (int y = sy0; y < sy0 + sh && y < y1; ++y) {
                 uint8_t rowBuf[64]{};
-                for (int i = 0; i < rw; ++i) rowBuf[i] = gfx.getPixel(x0 + i, y) ? 1 : 0;
+                for (int i = 0; i < rw; ++i) rowBuf[i] = gfx.getPixelGray(x0 + i, y);
                 for (int i = 0; i < rw; ++i) {
                     const int src = i - shift;
-                    const bool on = (src >= 0 && src < rw) ? (rowBuf[src] != 0) : false;
-                    gfx.setPixel(x0 + i, y, on);
+                    const uint8_t lv = (src >= 0 && src < rw) ? rowBuf[src] : 0;
+                    gfx.setPixelGray(x0 + i, y, lv);
                 }
             }
         }
@@ -448,14 +633,14 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
             int tlen = 3 + static_cast<int>((h >> 16) % static_cast<uint32_t>((cw > 8) ? 8 : cw));
             if (tx + tlen > x1) tlen = x1 - tx;
             for (int i = 0; i < tlen; ++i) {
-                if (((i + b) & 1) == 0) gfx.setPixel(tx + i, ty, true);
+                if (((i + b) & 1) == 0) gfx.setPixelGray(tx + i, ty, GfxCanvas::GRAY_3);
             }
         }
         for (int k = 0; k < 6; ++k) {
             const uint32_t h = quickHash(phaseTick * 7UL + k, 0xE31u);
             const int sx = x0 + static_cast<int>(h % static_cast<uint32_t>(cw));
             const int sy = y0 + static_cast<int>((h >> 8) % static_cast<uint32_t>(ch));
-            gfx.setPixel(sx, sy, true);
+            gfx.setPixelGray(sx, sy, GfxCanvas::GRAY_3);
         }
         return;
     }
@@ -478,11 +663,11 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
         const int shift = ((h & 8u) ? mag : -mag);
         for (int y = sy0; y < sy0 + sh && y < y1; ++y) {
             uint8_t rowBuf[64]{};
-            for (int i = 0; i < rw; ++i) rowBuf[i] = gfx.getPixel(x0 + i, y) ? 1 : 0;
+            for (int i = 0; i < rw; ++i) rowBuf[i] = gfx.getPixelGray(x0 + i, y);
             for (int i = 0; i < rw; ++i) {
                 const int src = i - shift;
-                const bool on = (src >= 0 && src < rw) ? (rowBuf[src] != 0) : false;
-                gfx.setPixel(x0 + i, y, on);
+                const uint8_t lv = (src >= 0 && src < rw) ? rowBuf[src] : 0;
+                gfx.setPixelGray(x0 + i, y, lv);
             }
         }
     }
@@ -493,10 +678,10 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
         if (dropProb256 >= 5u) {
             for (int y = y0; y < y1; ++y) {
                 for (int x = x0; x < x1; ++x) {
-                    if (gfx.getPixel(x, y)) {
+                    if (gfx.getPixelGray(x, y) > 0) {
                         const uint32_t h = quickHash(static_cast<uint32_t>(x * 31 + y * 17), phaseTick);
                         if ((h & 0xFFu) < dropProb256) {
-                            gfx.setPixel(x, y, false);
+                            gfx.setPixelGray(x, y, 0);
                         }
                     }
                 }
@@ -517,7 +702,7 @@ void AppClock::applyEmpGlitch(GfxCanvas& gfx, int bx, int by, int bw, int bh, ui
         const uint32_t h = quickHash(phaseTick * 13UL + k * 29UL, static_cast<uint32_t>(x0 + 0xA17u));
         const int sx = x0 + static_cast<int>(h % static_cast<uint32_t>(cw));
         const int sy = y0 + static_cast<int>((h >> 8) % static_cast<uint32_t>(ch));
-        gfx.setPixel(sx, sy, true);
+        gfx.setPixelGray(sx, sy, GfxCanvas::GRAY_3);
     }
 }
 
@@ -807,15 +992,18 @@ void AppClock::drawWeatherBackdrop(GfxCanvas& gfx, uint8_t wmo, bool isDay, uint
 }
 
 void AppClock::drawSpriteWithRim(GfxCanvas& gfx, int cx, int cy, const int8_t* pts, int count) {
+    // #FW-44B: non-destructive blend ONLY (NEVER carve L0/black holes into hero clock digits!)
+    const bool g4 = gfx.grayEnabled();
     for (int i = 0; i < count; ++i) {
         const int px = cx + pts[i * 2];
         const int py = cy + pts[i * 2 + 1];
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx)
-                gfx.setPixel(px + dx, py + dy, false);
-    }
-    for (int i = 0; i < count; ++i) {
-        gfx.setPixel(cx + pts[i * 2], cy + pts[i * 2 + 1], true);
+        if (g4) {
+            if (GfxCanvas::GRAY_2 > gfx.getPixelGray(px, py)) {
+                gfx.setPixelGray(px, py, GfxCanvas::GRAY_2);
+            }
+        } else {
+            gfx.setPixel(px, py, true);
+        }
     }
 }
 
@@ -858,6 +1046,7 @@ void AppClock::drawWeatherParticles(GfxCanvas& gfx, uint8_t wmo, uint8_t bft, ui
 
     // 1) Fast rain streaks with true wind-coupled slant + splashes + extreme slide bead
     const uint8_t rTier = wmoRainTier(wmo);
+    const bool g4 = gfx.grayEnabled();
     if (rTier > 0) {
         const float slant = computeRainSlant(rTier, bft);
         for (int i = 0; i < MAX_DROPS; ++i) {
@@ -866,7 +1055,13 @@ void AppClock::drawWeatherParticles(GfxCanvas& gfx, uint8_t wmo, uint8_t bft, ui
             for (int k = 0; k < len; ++k) {
                 const int rx = static_cast<int>(roundf(drops_[i].x - static_cast<float>(k) * slant));
                 const int ry = static_cast<int>(roundf(drops_[i].y)) - k;
-                gfx.setPixel(rx, ry, true);
+                if (g4) {
+                    const uint8_t lv = (k == 0) ? GfxCanvas::GRAY_3
+                                     : ((k * 2 < len) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1);
+                    if (lv > gfx.getPixelGray(rx, ry)) gfx.setPixelGray(rx, ry, lv);
+                } else {
+                    gfx.setPixel(rx, ry, true);
+                }
             }
         }
         for (int i = 0; i < MAX_SPLASH; ++i) {
@@ -874,24 +1069,43 @@ void AppClock::drawWeatherParticles(GfxCanvas& gfx, uint8_t wmo, uint8_t bft, ui
             const int sx = splashes_[i].x;
             const int sy = splashes_[i].y;
             const int spr = splashes_[i].age;
-            gfx.setPixel(sx, sy, true);
-            gfx.setPixel(sx - 1 - spr, sy - 1, true);
-            gfx.setPixel(sx + 1 + spr, sy - 1, true);
-            if (splashes_[i].big || spr >= 1) {
-                gfx.setPixel(sx - 2 - spr, sy - 2, true);
-                gfx.setPixel(sx + 2 + spr, sy - 2, true);
+            if (g4) {
+                const uint8_t lvC = (spr == 0) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1;
+                gfx.setPixelGray(sx, sy, lvC);
+                gfx.setPixelGray(sx - 1 - spr, sy - 1, GfxCanvas::GRAY_1);
+                gfx.setPixelGray(sx + 1 + spr, sy - 1, GfxCanvas::GRAY_1);
+                if (splashes_[i].big || spr >= 1) {
+                    gfx.setPixelGray(sx - 2 - spr, sy - 2, GfxCanvas::GRAY_1);
+                    gfx.setPixelGray(sx + 2 + spr, sy - 2, GfxCanvas::GRAY_1);
+                }
+            } else {
+                gfx.setPixel(sx, sy, true);
+                gfx.setPixel(sx - 1 - spr, sy - 1, true);
+                gfx.setPixel(sx + 1 + spr, sy - 1, true);
+                if (splashes_[i].big || spr >= 1) {
+                    gfx.setPixel(sx - 2 - spr, sy - 2, true);
+                    gfx.setPixel(sx + 2 + spr, sy - 2, true);
+                }
             }
         }
         if (dropSlideActive_) {
             const int bx = static_cast<int>(roundf(dropSlideX_));
             const int by = static_cast<int>(roundf(dropSlideY_));
-            gfx.fillRect(bx, by, 2, 2, true);
-            gfx.setPixel(bx, by + 2, true);
+            if (g4) {
+                gfx.fillRectGray(bx, by, 2, 2, GfxCanvas::GRAY_3);
+                gfx.setPixelGray(bx, by + 2, GfxCanvas::GRAY_2);
+            } else {
+                gfx.fillRect(bx, by, 2, 2, true);
+                gfx.setPixel(bx, by + 2, true);
+            }
         }
     }
 
-    // 2) Snowflakes (density ladder + wind-coupled horizontal blizzard on heavy/blizzard)
+    // 2) Snowflakes (FW-38B: 3-depth-layer true gray — far=L1, mid=L2, foreground big=L3, non-destructive max blend!)
     if (wmoIsSnow(wmo)) {
+        auto putMax = [&](int px, int py, uint8_t lv) {
+            if (lv > gfx.getPixelGray(px, py)) gfx.setPixelGray(px, py, lv);
+        };
         int snowCnt = (wmo == 68) ? 6 : ((wmo == 71) ? 9 : ((wmo == 73) ? 13 : ((wmo == 75) ? 16 : ((wmo == 86) ? MAX_FLAKES : 10))));
         snowCnt = static_cast<int>(lroundf(static_cast<float>(snowCnt) * wxBlend_));
         if (snowCnt < 1) snowCnt = 1;
@@ -899,15 +1113,31 @@ void AppClock::drawWeatherParticles(GfxCanvas& gfx, uint8_t wmo, uint8_t bft, ui
             const int cx = static_cast<int>(roundf(flakes_[i].x));
             const int cy = static_cast<int>(roundf(flakes_[i].y));
             if (flakes_[i].big || wmo == 86) {
-                gfx.setPixel(cx, cy, true);
-                gfx.setPixel(cx - 2, cy, true); gfx.setPixel(cx + 2, cy, true);
-                gfx.setPixel(cx, cy - 2, true); gfx.setPixel(cx, cy + 2, true);
-                gfx.setPixel(cx - 1, cy - 1, true); gfx.setPixel(cx + 1, cy - 1, true);
-                gfx.setPixel(cx - 1, cy + 1, true); gfx.setPixel(cx + 1, cy + 1, true);
+                const uint8_t lv = g4 ? ((i % 3 == 0) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_3) : GfxCanvas::GRAY_3;
+                if (g4) {
+                    putMax(cx, cy, GfxCanvas::GRAY_3);
+                    putMax(cx - 2, cy, lv); putMax(cx + 2, cy, lv);
+                    putMax(cx, cy - 2, lv); putMax(cx, cy + 2, lv);
+                    putMax(cx - 1, cy - 1, GfxCanvas::GRAY_2); putMax(cx + 1, cy - 1, GfxCanvas::GRAY_2);
+                    putMax(cx - 1, cy + 1, GfxCanvas::GRAY_2); putMax(cx + 1, cy + 1, GfxCanvas::GRAY_2);
+                } else {
+                    gfx.setPixel(cx, cy, true);
+                    gfx.setPixel(cx - 2, cy, true); gfx.setPixel(cx + 2, cy, true);
+                    gfx.setPixel(cx, cy - 2, true); gfx.setPixel(cx, cy + 2, true);
+                    gfx.setPixel(cx - 1, cy - 1, true); gfx.setPixel(cx + 1, cy - 1, true);
+                    gfx.setPixel(cx - 1, cy + 1, true); gfx.setPixel(cx + 1, cy + 1, true);
+                }
             } else {
-                gfx.setPixel(cx, cy, true);
-                gfx.setPixel(cx - 1, cy, true); gfx.setPixel(cx + 1, cy, true);
-                gfx.setPixel(cx, cy - 1, true); gfx.setPixel(cx, cy + 1, true);
+                const uint8_t lv = g4 ? (((i & 1) == 0) ? GfxCanvas::GRAY_1 : GfxCanvas::GRAY_2) : GfxCanvas::GRAY_3;
+                if (g4) {
+                    putMax(cx, cy, lv);
+                    putMax(cx - 1, cy, lv); putMax(cx + 1, cy, lv);
+                    putMax(cx, cy - 1, lv); putMax(cx, cy + 1, lv);
+                } else {
+                    gfx.setPixel(cx, cy, true);
+                    gfx.setPixel(cx - 1, cy, true); gfx.setPixel(cx + 1, cy, true);
+                    gfx.setPixel(cx, cy - 1, true); gfx.setPixel(cx, cy + 1, true);
+                }
             }
         }
     }
@@ -987,7 +1217,24 @@ void AppClock::drawLightningBolt(GfxCanvas& gfx, uint32_t boltElMs) const {
         {bx + 3, 2}, {bx - 4, 13}, {bx + 5, 16},
         {bx - 5, 29}, {bx + 4, 32}, {bx - 4, (endY + 34) / 2}, {bx, endY}
     };
-    // 2px dark halo first, then the solid 2px ionised core on top
+    const bool g4 = gfx.grayEnabled();
+    if (g4) {
+        // #FW-38B volumetric storm bolt: soft L1 glow halo + L1 forked branch + blazing L3 jagged core!
+        for (int i = 0; i < 6; ++i) {
+            gfx.drawLineGray(pts[i][0] - 1, pts[i][1], pts[i + 1][0] - 1, pts[i + 1][1], GfxCanvas::GRAY_1);
+            gfx.drawLineGray(pts[i][0] + 2, pts[i][1], pts[i + 1][0] + 2, pts[i + 1][1], GfxCanvas::GRAY_1);
+        }
+        gfx.drawLineGray(pts[2][0], pts[2][1], pts[2][0] + 10, pts[2][1] + 9, GfxCanvas::GRAY_1);
+        gfx.drawLineGray(pts[3][0], pts[3][1], pts[3][0] - 9,  pts[3][1] + 8, GfxCanvas::GRAY_1);
+        for (int i = 0; i < 6; ++i) {
+            gfx.drawLineGray(pts[i][0],     pts[i][1], pts[i + 1][0],     pts[i + 1][1], GfxCanvas::GRAY_3);
+            gfx.drawLineGray(pts[i][0] + 1, pts[i][1], pts[i + 1][0] + 1, pts[i + 1][1], GfxCanvas::GRAY_3);
+        }
+        gfx.setPixelGray(bx - 7, endY - 2, GfxCanvas::GRAY_2); gfx.setPixelGray(bx - 4, endY - 4, GfxCanvas::GRAY_3);
+        gfx.setPixelGray(bx + 5, endY - 3, GfxCanvas::GRAY_3); gfx.setPixelGray(bx + 8, endY - 1, GfxCanvas::GRAY_2);
+        gfx.setPixelGray(bx - 2, endY + 1, GfxCanvas::GRAY_2); gfx.setPixelGray(bx + 2, endY + 1, GfxCanvas::GRAY_2);
+        return;
+    }
     for (int i = 0; i < 6; ++i) {
         gfx.drawLine(pts[i][0] - 1, pts[i][1], pts[i + 1][0] - 1, pts[i + 1][1], false);
         gfx.drawLine(pts[i][0] + 2, pts[i][1], pts[i + 1][0] + 2, pts[i + 1][1], false);
@@ -996,7 +1243,6 @@ void AppClock::drawLightningBolt(GfxCanvas& gfx, uint32_t boltElMs) const {
         gfx.drawLine(pts[i][0],     pts[i][1], pts[i + 1][0],     pts[i + 1][1], true);
         gfx.drawLine(pts[i][0] + 1, pts[i][1], pts[i + 1][0] + 1, pts[i + 1][1], true);
     }
-    // Ground-impact spark cluster
     gfx.setPixel(bx - 7, endY - 2, true); gfx.setPixel(bx - 4, endY - 4, true);
     gfx.setPixel(bx + 5, endY - 3, true); gfx.setPixel(bx + 8, endY - 1, true);
     gfx.setPixel(bx - 2, endY + 1, true); gfx.setPixel(bx + 2, endY + 1, true);
@@ -1035,7 +1281,7 @@ void AppClock::renderCarDeckStyle(GfxCanvas& gfx, const SensorSnapshot& snap, co
     }
     gfx.drawText35(163 + ox, 4, buf, true, 4);
     if (snap.weatherOk || cfg.weatherDemo >= 2) {
-        snprintf(buf, sizeof(buf), "%s %.0fC", wmoCondEn(effWmo), effTemp);
+        snprintf(buf, sizeof(buf), "%s %.0fC", wmoCondEn(effWmo, snap.weatherIsDay), effTemp);
         gfx.drawText35(202 + ox, 4, buf, true, 4);
         snprintf(buf, sizeof(buf), "W%u", static_cast<unsigned>(effBft));
         gfx.drawText35(238 + ox, 4, buf, true, 4);
@@ -1123,39 +1369,56 @@ void AppClock::renderCarDeckStyle(GfxCanvas& gfx, const SensorSnapshot& snap, co
 // ============================================================================
 static uint8_t gClockFgMask[GfxCanvas::BANDS][GfxCanvas::W];
 
-static void psCloudBlob(GfxCanvas& gfx, float cx, float cy, float r, bool dense) {
+static void psCloudBlob(GfxCanvas& gfx, float cx, float cy, float r, bool dense, bool farLayer = false) {
     const int x0 = static_cast<int>(floorf(cx - r - 1.0f));
     const int x1 = static_cast<int>(ceilf(cx + r + 1.0f));
     const int y0 = static_cast<int>(floorf(cy - r - 1.0f));
     const int y1 = static_cast<int>(ceilf(cy + r + 1.0f));
     const float r2 = r * r;
+    const bool g4 = gfx.grayEnabled();
     for (int y = y0; y <= y1; ++y) {
         if (y < 0 || y >= GfxCanvas::H) continue;
         for (int x = x0; x <= x1; ++x) {
             if (x < 0 || x >= GfxCanvas::W) continue;
             const float dx = x + 0.5f - cx;
             const float dy = y + 0.5f - cy;
-            if (dx * dx + dy * dy > r2) continue;
-            const bool on = dense ? (((x & 1) == 0) && ((y & 1) == 0))
-                                  : (((x & 1) == 0) && ((y & 1) == 0) && ((((x >> 1) + (y >> 1)) & 1) == 0));
-            if (on) gfx.setPixel(x, y, true);
+            const float d2 = dx * dx + dy * dy;
+            if (d2 > r2) continue;
+            if (g4) {
+                // #FW-38B volumetric solid cloud: far=L1, near=L1 base shadow / L2 body / L3 top sunlit rim
+                uint8_t lv = GfxCanvas::GRAY_1;
+                if (!farLayer) {
+                    const float ny = dy / r; // -1 at top rim, +1 at base
+                    const float nd = sqrtf(d2) / r;
+                    if (ny < -0.58f && nd > 0.72f) lv = GfxCanvas::GRAY_3;
+                    else if (ny < 0.30f)           lv = GfxCanvas::GRAY_2;
+                    else                           lv = GfxCanvas::GRAY_1;
+                }
+                if (lv > gfx.getPixelGray(x, y)) gfx.setPixelGray(x, y, lv);
+            } else {
+                const bool on = dense ? (((x & 1) == 0) && ((y & 1) == 0))
+                                      : (((x & 1) == 0) && ((y & 1) == 0) && ((((x >> 1) + (y >> 1)) & 1) == 0));
+                if (on) gfx.setPixel(x, y, true);
+            }
         }
     }
 }
 
-static void psCloudPuff(GfxCanvas& gfx, float cx, float cy, float r, bool dense) {
-    psCloudBlob(gfx, cx, cy, r, dense);
-    psCloudBlob(gfx, cx + r * 0.92f, cy + r * 0.24f, r * 0.78f, dense);
-    psCloudBlob(gfx, cx - r * 0.92f, cy + r * 0.28f, r * 0.72f, dense);
-    psCloudBlob(gfx, cx - r * 0.18f, cy - r * 0.36f, r * 0.68f, dense);
-    psCloudBlob(gfx, cx + r * 1.55f, cy + r * 0.42f, r * 0.52f, dense);
+static void psCloudPuff(GfxCanvas& gfx, float cx, float cy, float r, bool dense, bool farLayer = false) {
+    psCloudBlob(gfx, cx, cy, r, dense, farLayer);
+    psCloudBlob(gfx, cx + r * 0.92f, cy + r * 0.24f, r * 0.78f, dense, farLayer);
+    psCloudBlob(gfx, cx - r * 0.92f, cy + r * 0.28f, r * 0.72f, dense, farLayer);
+    psCloudBlob(gfx, cx - r * 0.18f, cy - r * 0.36f, r * 0.68f, dense, farLayer);
+    psCloudBlob(gfx, cx + r * 1.55f, cy + r * 0.42f, r * 0.52f, dense, farLayer);
 }
 
-// FW-09: top-right QUARTER sun centered near (252, 0) -- sparse ordered halftone (12.5/25%) + soft shimmer rays
+// FW-09 / FW-38B: top-right QUARTER sun — 3-tier true circular halo (L1 outer / L2 inner / L3 core)
 static void psQuarterSun(GfxCanvas& gfx, float cx, float cy, float r, float t) {
     const float r2 = r * r;
     const int x0 = static_cast<int>(floorf(cx - r));
     const int y1 = static_cast<int>(ceilf(cy + r));
+    const bool g4 = gfx.grayEnabled();
+    const float breathe = 0.5f + 0.5f * sinf(t * 1.6f);
     for (int y = 0; y <= y1 && y < GfxCanvas::H; ++y) {
         for (int x = x0; x <= 252 && x < GfxCanvas::W; ++x) {
             if (x < 0) continue;
@@ -1164,27 +1427,39 @@ static void psQuarterSun(GfxCanvas& gfx, float cx, float cy, float r, float t) {
             const float d2 = dx * dx + dy * dy;
             if (d2 > r2) continue;
             const float rr = sqrtf(d2);
-            const bool on = (rr < r * 0.62f) ? (((x & 1) == 0) && ((y & 1) == 0))
-                                             : (((x & 1) == 0) && ((y & 1) == 0) && ((((x >> 1) + (y >> 1)) & 1) == 0));
-            if (on) gfx.setPixel(x, y, true);
+            if (g4) {
+                uint8_t lv = (rr < r * (0.46f + 0.04f * breathe)) ? GfxCanvas::GRAY_3
+                           : ((rr < r * 0.72f) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1);
+                if (lv > gfx.getPixelGray(x, y)) gfx.setPixelGray(x, y, lv);
+            } else {
+                const bool on = (rr < r * 0.62f) ? (((x & 1) == 0) && ((y & 1) == 0))
+                                                 : (((x & 1) == 0) && ((y & 1) == 0) && ((((x >> 1) + (y >> 1)) & 1) == 0));
+                if (on) gfx.setPixel(x, y, true);
+            }
         }
     }
     // soft micro-shimmer diagonal rays from the corner
-    const float breathe = 0.5f + 0.5f * sinf(t * 1.6f);
-    for (int k = 0; k < 3; ++k) {
-        const float ang = 2.42f - k * 0.17f + 0.03f * sinf(t * 0.9f + k);
-        const int r0 = static_cast<int>(r * 1.06f);
-        const int r1 = static_cast<int>(r * (1.25f + 0.14f * breathe));
-        for (int rr = r0; rr <= r1; rr += 2) {
+    for (int k = 0; k < 4; ++k) {
+        const float ang = 2.65f - k * 0.28f + 0.03f * sinf(t * 0.9f + k);
+        const int r0 = static_cast<int>(r * 1.04f);
+        const int r1 = static_cast<int>(r * (1.26f + 0.16f * breathe));
+        for (int rr = r0; rr <= r1; rr += (g4 ? 1 : 2)) {
             const int px = static_cast<int>(lroundf(cx + cosf(ang) * rr));
             const int py = static_cast<int>(lroundf(cy + sinf(ang) * rr));
-            if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H) gfx.setPixel(px, py, true);
+            if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H) {
+                if (g4) {
+                    const uint8_t lv = (rr < (r0 + r1) / 2) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1;
+                    if (lv > gfx.getPixelGray(px, py)) gfx.setPixelGray(px, py, lv);
+                } else {
+                    gfx.setPixel(px, py, true);
+                }
+            }
         }
     }
 }
 
 static void psDrawMoon(GfxCanvas& gfx, int cx, int cy, float r, bool blink) {
-    // sparse ordered halftone crescent (Layer 3 discipline)
+    const bool g4 = gfx.grayEnabled();
     for (int y = static_cast<int>(cy - r - 1); y <= static_cast<int>(cy + r + 1); ++y) {
         if (y < 0 || y >= GfxCanvas::H) continue;
         for (int x = static_cast<int>(cx - r - 1); x <= static_cast<int>(cx + r + 1); ++x) {
@@ -1193,37 +1468,59 @@ static void psDrawMoon(GfxCanvas& gfx, int cx, int cy, float r, bool blink) {
             const float d2 = dx * dx + dy * dy;
             if (d2 > r * r) continue;
             const float cdx = x + 0.5f - (cx + r * 0.52f), cdy = y + 0.5f - (cy - r * 0.38f);
-            if (cdx * cdx + cdy * cdy < r * r * 0.86f) continue;
-            if (((x & 1) == 0) && ((y & 1) == 0)) gfx.setPixel(x, y, true);
+            const bool shadowed = (cdx * cdx + cdy * cdy < r * r * 0.86f);
+            if (g4) {
+                // #FW-38B solid L3 crescent with faint L1 earthshine on the dark disc
+                const uint8_t lv = shadowed ? GfxCanvas::GRAY_1 : GfxCanvas::GRAY_3;
+                if (lv > gfx.getPixelGray(x, y)) gfx.setPixelGray(x, y, lv);
+            } else {
+                if (!shadowed && ((x & 1) == 0) && ((y & 1) == 0)) gfx.setPixel(x, y, true);
+            }
         }
     }
     if (blink) {
         const int bx = static_cast<int>(cx + r * 0.55f), by = static_cast<int>(cy - r * 0.4f);
-        gfx.setPixel(bx, by, true); gfx.setPixel(bx - 1, by, true); gfx.setPixel(bx, by - 1, true);
+        if (g4) {
+            gfx.setPixelGray(bx, by, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(bx - 1, by, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(bx, by - 1, GfxCanvas::GRAY_2);
+        } else {
+            gfx.setPixel(bx, by, true); gfx.setPixel(bx - 1, by, true); gfx.setPixel(bx, by - 1, true);
+        }
     }
 }
 
-// FW-11: horizontal silky wisp of thin fog (no checkerboard, no solid slab).
-// Round/tapered ends, sin(x) undulating centerline, sparse horizontal dashes (~8-12% duty),
-// 1.5-3.5 px/s slow drift; bottom wisps are strictly clamped to y <= 54 (Y=58 track untouched).
+// FW-11 / FW-38B: horizontal silky fog ribbons (solid L1 feathered bands in 4-gray mode, sparse wisps in 1-bit)
 static void psFogWisp(GfxCanvas& gfx, float cx, float cy, float len, float t, uint8_t seed, bool clampBottom) {
     const float half = len * 0.5f;
     const int xStart = static_cast<int>(floorf(cx - half));
     const int xEnd = static_cast<int>(ceilf(cx + half));
     const float wavePhase = static_cast<float>(seed) * 1.37f + t * 0.35f;
+    const bool g4 = gfx.grayEnabled();
     for (int x = xStart; x <= xEnd; ++x) {
         if (x < 0 || x >= GfxCanvas::W) continue;
         const float u = (static_cast<float>(x) - cx) / half;
         if (u <= -1.0f || u >= 1.0f) continue;
         const float env = sqrtf(fmaxf(0.0f, 1.0f - u * u));
         if (env < 0.08f) continue;
-        // Horizontal short-thread dash pattern: ~1 px every 5 px, occasional 2px dash in body.
+        if (g4) {
+            const float wav = sinf((static_cast<float>(x) + static_cast<float>(seed) * 17.0f) * 0.09f + wavePhase) * 1.0f;
+            const int midY = static_cast<int>(lroundf(cy + wav));
+            const int thick = (env > 0.65f) ? 3 : ((env > 0.30f) ? 2 : 1);
+            const int y0 = midY - (thick / 2);
+            for (int k = 0; k < thick; ++k) {
+                int y = y0 + k;
+                if (y < 0 || y >= GfxCanvas::H) continue;
+                if (clampBottom && y > 54) continue;
+                if (GfxCanvas::GRAY_1 > gfx.getPixelGray(x, y)) gfx.setPixelGray(x, y, GfxCanvas::GRAY_1);
+            }
+            continue;
+        }
         const int phase = (x + static_cast<int>(seed) * 13) % 5;
         bool dash = (phase == 0);
         if (phase == 1 && env > 0.55f && ((x + static_cast<int>(seed)) % 3 == 0)) dash = true;
         if (!dash) continue;
         const uint32_t hs = (static_cast<uint32_t>(x) * 2654435761u + static_cast<uint32_t>(seed) * 97u + 13u) >> 16;
-        // Taper: tips thin out into sparse single dots (no solid rounded blobs).
         if (env < 0.38f && (hs % 3u) != 0u) continue;
         if (env < 0.20f && (hs % 2u) != 0u) continue;
         const float wav = sinf((static_cast<float>(x) + static_cast<float>(seed) * 17.0f) * 0.16f + wavePhase) * 1.15f;
@@ -1237,7 +1534,6 @@ static void psFogWisp(GfxCanvas& gfx, float cx, float cy, float len, float t, ui
         if (y < 0 || y >= GfxCanvas::H) continue;
         if (clampBottom && y > 54) y = 54;
         gfx.setPixel(x, y, true);
-        // Occasional 2px short horizontal dash on the same row (never vertical checker).
         if (phase == 0 && env > 0.68f && ((hs >> 12) % 4u) == 0u) {
             const int x2 = x + 1;
             if (x2 >= 0 && x2 < GfxCanvas::W && (!clampBottom || y <= 54)) gfx.setPixel(x2, y, true);
@@ -1247,7 +1543,7 @@ static void psFogWisp(GfxCanvas& gfx, float cx, float cy, float len, float t, ui
 
 void AppClock::buildHeroLayout(const uint8_t digits[6], int shiftX, int shiftY, HeroLayout& out) const {
     out.height = 46;
-    out.y = 4 + shiftY;
+    out.y = 7 + shiftY;
     const int gap = M3eKit::heroMetrics(46).gap;
     auto adv = [](uint8_t d) {
         return M3eKit::heroAdvance(static_cast<char>('0' + d), 46);
@@ -1264,7 +1560,7 @@ void AppClock::buildHeroLayout(const uint8_t digits[6], int shiftX, int shiftY, 
     const int smGap = M3eKit::heroMetrics(20).gap;
     int sx = out.timeEnd + 8;
     out.secX = sx;
-    out.secY = (tempBadgeDial_ ? 22 : 30) + shiftY;   // badge dial shifts 20px seconds up to free right-bottom zone
+    out.secY = (tempBadgeDial_ ? 24 : 33) + shiftY;   // bottom-aligned with HH:MM (y=7..52)
     out.secW[0] = M3eKit::heroAdvance(static_cast<char>('0' + digits[4]), 20);
     sx += out.secW[0] + smGap;
     out.secW[1] = M3eKit::heroAdvance(static_cast<char>('0' + digits[5]), 20);
@@ -1370,24 +1666,24 @@ void AppClock::probeSnowRoof(const HeroLayout& L, const uint8_t digits[4]) {
 }
 
 void AppClock::compositeFgWithMoat(GfxCanvas& gfx, const uint8_t mask[GfxCanvas::BANDS][GfxCanvas::W]) {
-    // Pass 1: pure-black 1px moat around every foreground pixel
-    for (int band = 0; band < GfxCanvas::BANDS; ++band) {
-        for (int x = 0; x < GfxCanvas::W; ++x) {
-            const uint8_t v = mask[band][x];
-            if (!v) continue;
-            for (int b = 0; b < 8; ++b) {
-                if (!(v & (0x80u >> b))) continue;
-                const int y = band * 8 + b;
-                if (y >= GfxCanvas::H) continue;
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        gfx.setPixel(x + dx, y + dy, false);
+    // #FW-44B: strictly NON-DESTRUCTIVE max/OR blend in BOTH 4-GRAY and 1-BIT modes!
+    // Never carve 3x3 black moat holes into already-rendered HH:MM hero digits!
+    if (gfx.grayEnabled()) {
+        for (int band = 0; band < GfxCanvas::BANDS; ++band) {
+            for (int x = 0; x < GfxCanvas::W; ++x) {
+                const uint8_t v = mask[band][x];
+                if (!v) continue;
+                for (int b = 0; b < 8; ++b) {
+                    if (!(v & (0x80u >> b))) continue;
+                    const int y = band * 8 + b;
+                    if (y < GfxCanvas::H && GfxCanvas::GRAY_3 > gfx.getPixelGray(x, y)) {
+                        gfx.setPixelGray(x, y, GfxCanvas::GRAY_3);
                     }
                 }
             }
         }
+        return;
     }
-    // Pass 2: foreground bright pixels
     for (int band = 0; band < GfxCanvas::BANDS; ++band) {
         for (int x = 0; x < GfxCanvas::W; ++x) {
             const uint8_t v = mask[band][x];
@@ -1425,10 +1721,9 @@ void AppClock::drawPsBackdrop(GfxCanvas& gfx, uint8_t effWmo, bool effDay, uint8
         static const float RR[3]  = {15.0f, 14.0f, 11.0f};
         for (int i = 0; i < n; ++i) {
             const float cx = fmodf(static_cast<float>(i) * 90.0f + drift + OFF[i], 300.0f) - 20.0f;
-            psCloudPuff(gfx, cx, CY[i], RR[i], true);
+            psCloudPuff(gfx, cx, CY[i], RR[i], true, i == 0);
         }
     } else if (overcast) {
-        // 6-8 thick multi-layer large clouds filling the upper sky, NO sun/moon
         const int total = 8;
         const int cnt = max(2, static_cast<int>(ceilf(static_cast<float>(total) * blend)));
         const float drift = fmodf(simSec_ * (1.4f + static_cast<float>(effBft) * 0.55f), 320.0f);
@@ -1436,7 +1731,7 @@ void AppClock::drawPsBackdrop(GfxCanvas& gfx, uint8_t effWmo, bool effDay, uint8
             const float cx = fmodf(static_cast<float>(i) * 38.0f + drift + ((i & 1) ? 12.0f : 0.0f), 300.0f) - 20.0f;
             const float cy = 3.0f + static_cast<float>(i % 3) * 2.6f;
             const float rr = 12.5f + static_cast<float>(i % 4) * 2.0f;
-            psCloudPuff(gfx, cx, cy, rr, true);
+            psCloudPuff(gfx, cx, cy, rr, true, (i & 1) == 0);
         }
     } else if (fog) {
         // FW-11: 3-4 horizontal silky fog wisps; ZERO cumulus, ZERO solid bands/blocks.
@@ -1467,37 +1762,54 @@ void AppClock::drawPsBackdrop(GfxCanvas& gfx, uint8_t effWmo, bool effDay, uint8
         }
     }
 
-    // FW-09: 1-2 frame cloud-internal flash ~0.25s BEFORE the main bolt/EMP
     if (cloudFlashStartMs_ != 0 && effWmo >= 95) {
         const uint32_t fel = nowMs - cloudFlashStartMs_;
         if (fel < 250UL && (fel < 50UL || (fel >= 95UL && fel < 145UL))) {
+            const bool g4 = gfx.grayEnabled();
             for (int k = 0; k < 2; ++k) {
                 const int cx = ((k == 0 ? 92 : 176) + static_cast<int>(cloudPhaseA_ * 0.35f) + k * 37) % 210 + 18;
-                gfx.fillRoundRect(cx - 9, 7, 19, 7, 3, false);
-                gfx.fillRoundRect(cx - 7, 8, 15, 5, 2, true);
-                gfx.setPixel(cx - 11, 9, true); gfx.setPixel(cx + 10, 8, true);
-                gfx.setPixel(cx - 10, 11, true); gfx.setPixel(cx + 11, 10, true);
+                if (g4) {
+                    gfx.fillRoundRectGray(cx - 9, 7, 19, 7, 3, GfxCanvas::GRAY_1);
+                    gfx.fillRoundRectGray(cx - 7, 8, 15, 5, 2, GfxCanvas::GRAY_2);
+                } else {
+                    gfx.fillRoundRect(cx - 9, 7, 19, 7, 3, false);
+                    gfx.fillRoundRect(cx - 7, 8, 15, 5, 2, true);
+                    gfx.setPixel(cx - 11, 9, true); gfx.setPixel(cx + 10, 8, true);
+                    gfx.setPixel(cx - 10, 11, true); gfx.setPixel(cx + 11, 10, true);
+                }
             }
         }
     }
 
-    // Clear / partly night: stars + slow twinkle + rare 0.5s meteor every 25~45s near top-right sky
     if (!effDay && (clear || partly)) {
         static const int STARS[10][2] = {
             {198, 17}, {210, 26}, {248, 5}, {216, 55}, {202, 57},
             {247, 54}, {228, 23}, {235, 56}, {168, 8}, {124, 6}
         };
+        const bool g4 = gfx.grayEnabled();
         const int step = static_cast<int>(t * 2.5f);
         for (int i = 0; i < 10; ++i) {
-            if (((step + i * 3) % 5) == 0) continue;
-            gfx.setPixel(STARS[i][0], STARS[i][1], true);
+            if (g4) {
+                const int ph = (step + i * 2) % 4;
+                const uint8_t lv = (ph == 0) ? GfxCanvas::GRAY_1 : ((ph == 2) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2);
+                gfx.setPixelGray(STARS[i][0], STARS[i][1], lv);
+            } else {
+                if (((step + i * 3) % 5) == 0) continue;
+                gfx.setPixel(STARS[i][0], STARS[i][1], true);
+            }
         }
         if ((step & 1) == 0) {
             const int sx = 214, sy = 24;
-            gfx.setPixel(sx, sy, true); gfx.setPixel(sx - 1, sy, true); gfx.setPixel(sx + 1, sy, true);
-            gfx.setPixel(sx, sy - 1, true); gfx.setPixel(sx, sy + 1, true);
+            if (g4) {
+                gfx.setPixelGray(sx, sy, GfxCanvas::GRAY_3);
+                gfx.setPixelGray(sx - 1, sy, GfxCanvas::GRAY_1); gfx.setPixelGray(sx + 1, sy, GfxCanvas::GRAY_1);
+                gfx.setPixelGray(sx, sy - 1, GfxCanvas::GRAY_1); gfx.setPixelGray(sx, sy + 1, GfxCanvas::GRAY_1);
+            } else {
+                gfx.setPixel(sx, sy, true); gfx.setPixel(sx - 1, sy, true); gfx.setPixel(sx + 1, sy, true);
+                gfx.setPixel(sx, sy - 1, true); gfx.setPixel(sx, sy + 1, true);
+            }
         }
-        const float cyc = fmodf(t + 3.0f, 34.0f);   // deterministic 25~45s window, 0.5s meteor
+        const float cyc = fmodf(t + 3.0f, 34.0f);
         if (cyc < 0.5f) {
             const float p = cyc / 0.5f;
             const int mx = 214 + static_cast<int>(p * 26.0f);
@@ -1505,7 +1817,10 @@ void AppClock::drawPsBackdrop(GfxCanvas& gfx, uint8_t effWmo, bool effDay, uint8
             for (int k = 0; k < 7; ++k) {
                 const int px = mx - k * 2;
                 const int py = my - (k * 2) / 2;
-                if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H) gfx.setPixel(px, py, true);
+                if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H) {
+                    if (g4) gfx.setPixelGray(px, py, (k == 0) ? GfxCanvas::GRAY_3 : ((k < 3) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1));
+                    else    gfx.setPixel(px, py, true);
+                }
             }
         }
     }
@@ -1553,13 +1868,18 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         const int by = L.y + jy;
         const int w = L.boxW[i];
         const int h = L.height;
+        if (i == 3) agingDigitRect_ = { static_cast<int16_t>(bx), static_cast<int16_t>(by), static_cast<int16_t>(bx + w - 1), static_cast<int16_t>(by + h - 1) };
         bool drop = false, core = false;
         evalDigitTubeFx(i, tubeFxOn, boltElMs, drop, core);
         if (drop) {
             gfx.fillRect(bx, by, w, h, false);
         } else if (core) {
-            gfx.fillRect(bx, by, w, h, false);
-            gfx.drawRect(bx + 1, by + 1, w - 2, h - 2, true);
+            // #FW-44: TRUE inset inner neon filament skeleton (NO hollow drawRect box!)
+            M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[i]),
+                                  bx, by, h, true, false);
+            if (gfx.grayEnabled()) {
+                VfdTubeFx::applyGrayBallastTwitch(gfx, nowMs, 2, 1, nullptr, 3, bx, by, bx + w - 1, by + h - 1);
+            }
         } else if (prog[i] < 1.0f && prevDigits_[i] != curDigits_[i]) {
             gfx.fillRect(bx, by, w, h, false);
             float p = prog[i];
@@ -1637,8 +1957,12 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
             if (drop) {
                 gfx.fillRect(bx, by, w, h, false);
             } else if (core) {
-                gfx.fillRect(bx, by, w, h, false);
-                gfx.drawRect(bx, by, w, h, true);
+                // #FW-44: TRUE inset inner neon filament skeleton (NO hollow drawRect box!)
+                M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[idx]),
+                                      bx, by, h, true, false);
+                if (gfx.grayEnabled()) {
+                    VfdTubeFx::applyGrayBallastTwitch(gfx, nowMs, 2, 1, nullptr, 3, bx, by, bx + w - 1, by + h - 1);
+                }
             } else if (prog[idx] < 1.0f && prevDigits_[idx] != curDigits_[idx]) {
                 gfx.fillRect(bx, by, w, h, false);
                 float p = prog[idx];
@@ -1650,13 +1974,33 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
             const float e = 1.0f + c3 * q * q * q + c1 * q * q;
                 const int offPrev = static_cast<int>(lroundf(e * static_cast<float>(h)));
                 const int offCur = offPrev - h;
-                M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + prevDigits_[idx]),
-                                      bx, by + offPrev, h, true, false, by, by + h);
-                M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[idx]),
-                                      bx, by + offCur, h, true, false, by, by + h);
+                if (gfx.grayEnabled()) {
+                    GfxCanvas sg(gClockFgMask); sg.clear(false);
+                    M3eKit::drawHeroGlyph(sg, static_cast<char>('0' + prevDigits_[idx]),
+                                          bx, by + offPrev, h, true, false, by, by + h);
+                    M3eKit::drawHeroGlyph(sg, static_cast<char>('0' + curDigits_[idx]),
+                                          bx, by + offCur, h, true, false, by, by + h);
+                    for (int sy = by; sy < by + h; ++sy)
+                        for (int px = bx; px < bx + w; ++px)
+                            if (sg.getPixel(px, sy)) gfx.setPixelGray(px, sy, GfxCanvas::GRAY_2);
+                } else {
+                    M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + prevDigits_[idx]),
+                                          bx, by + offPrev, h, true, false, by, by + h);
+                    M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[idx]),
+                                          bx, by + offCur, h, true, false, by, by + h);
+                }
             } else {
-                M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[idx]),
-                                      bx, by, h, true, true);
+                if (gfx.grayEnabled()) {
+                    GfxCanvas sg(gClockFgMask); sg.clear(false);
+                    M3eKit::drawHeroGlyph(sg, static_cast<char>('0' + curDigits_[idx]),
+                                          bx, by, h, true, false);
+                    for (int sy = by - 1; sy <= by + h; ++sy)
+                        for (int px = bx - 1; px <= bx + w; ++px)
+                            if (sg.getPixel(px, sy)) gfx.setPixelGray(px, sy, GfxCanvas::GRAY_2);
+                } else {
+                    M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[idx]),
+                                          bx, by, h, true, true);
+                }
             }
             const float sev = queryEmpSeverity(idx, tubeFxOn, boltElMs);
             if (sev > 0.0f) {
@@ -1666,24 +2010,27 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         }
     }
 
-    // FW-13 P1: 12H AM/PM moved above the 20px seconds (y=14), never touches seconds bottom-right
+    // FW-13 P1: 12H AM/PM moved above the 20px seconds (y=17), never touches seconds bottom-right
     if (mode12h && ampm && ampm[0]) {
-        M3eKit::drawText35RightHalo(gfx, ampm, 249 + shiftX, 14 + shiftY, true, 4);
+        if (gfx.grayEnabled()) {
+            const int aw = gfx.measureText35Width(ampm, 4);
+            gfx.drawText35Gray(249 + shiftX - aw, 17 + shiftY, ampm, GfxCanvas::GRAY_2, 4);
+        } else {
+            M3eKit::drawText35RightHalo(gfx, ampm, 249 + shiftX, 17 + shiftY, true, 4);
+        }
     }
 
     // Small DND mute mark near the 20px seconds (top-right of stage)
     if (cfg.dnd_mute) {
         const int mx = 247 + shiftX;
-        const int my = 31 + shiftY;
+        const int my = 34 + shiftY;
         for (int k = 0; k < 5; ++k) {
             gfx.setPixel(mx + k, my + k, true);
             gfx.setPixel(mx + 4 - k, my + k, true);
         }
     }
 
-    // Bottom M3 gap linear 60-second track (Y=58)
-    M3eKit::drawM3LinearGapTrack(gfx, 6 + shiftX, 242 + shiftX, 58 + shiftY,
-                                 static_cast<float>(snap.second) / 60.0f, true);
+    // #FW-40 M3E 1/3: bottom gap track removed so full 253x63 sky showcases 4-level volumetric weather!
 
     // FW-11: pixel-supported asymmetric wind-blown snow pile (only above real glyph roof columns)
     if (fxEnabled && hasWx && (effWmo == 75 || effWmo == 86)) {
@@ -1719,12 +2066,12 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
                 if (hpx < 1) continue;
                 for (int k = 1; k <= hpx; ++k) {
                     const int py = topY - k;
-                    if (py < 0) break; // strictly clamped y >= 0
-                    gfx.setPixel(x, py, true);
+                    if (py < 0) break;
+                    if (gfx.grayEnabled()) gfx.setPixelGray(x, py, (k == hpx) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2);
+                    else                   gfx.setPixel(x, py, true);
                 }
             }
         }
-        // Bottom Y=58 track: 2-3 soft rounded low snow ridges (1-2px high, 10-22px wide), no x+=2 sawtooth.
         if (snowTrackCap_ >= 0.35f) {
             const int mh = (snowTrackCap_ >= 0.95f) ? 2 : 1;
             static const int16_t MOUND_C[3] = {52, 128, 198};
@@ -1742,8 +2089,11 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
                     const float prof = sqrtf(fmaxf(0.0f, 1.0f - u * u));
                     const int hh = (mh >= 2 && prof > 0.62f) ? 2 : ((prof > 0.12f) ? 1 : 0);
                     for (int k = 0; k < hh; ++k) {
-                        const int yy = 57 - k + shiftY; // 56/57 only: track at Y=58 untouched
-                        if (yy >= 0 && yy < 58) gfx.setPixel(xx, yy, true);
+                        const int yy = 61 - k + shiftY;
+                        if (yy >= 0 && yy < 63) {
+                            if (gfx.grayEnabled()) gfx.setPixelGray(xx, yy, (k == hh - 1) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2);
+                            else                   gfx.setPixel(xx, yy, true);
+                        }
                     }
                 }
             }
@@ -1754,7 +2104,7 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
     if (tempBadgeDial_ && hasWx) {
         char tb[32];
         if (zh) snprintf(tb, sizeof(tb), "%d°%s", static_cast<int>(lroundf(effTemp)), wmoCondCn(effWmo));
-        else    snprintf(tb, sizeof(tb), "%d°%s", static_cast<int>(lroundf(effTemp)), wmoCondEn(effWmo));
+        else    snprintf(tb, sizeof(tb), "%d°%s", static_cast<int>(lroundf(effTemp)), wmoCondEn(effWmo, effDay));
         int bw = gfx.measureTextMix(tb);
         if (bw > 36) {
             snprintf(tb, sizeof(tb), "%d°", static_cast<int>(lroundf(effTemp)));
@@ -1765,12 +2115,9 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         gfx.drawTextMixHalo(tx, 47, tb);
     }
 
-    // ---- Layer 1 (foreground): dynamic rain/snow/wind particles with 1px black moat ----
+    // ---- Layer 1 (foreground): dynamic rain/snow/wind particles (strictly non-destructive max blend!) ----
     if (fxEnabled && hasWx) {
-        GfxCanvas fg(gClockFgMask);
-        fg.clear(false);
-        drawWeatherParticles(fg, effWmo, effBft, nowMs);
-        compositeFgWithMoat(gfx, gClockFgMask);
+        drawWeatherParticles(gfx, effWmo, effBft, nowMs);
     }
 
     // ---- Layer 2b: left light info column stays razor-sharp above foreground ----
@@ -1788,11 +2135,11 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         gfx.setPixel(3 + lx, 9 + ly, true);
         gfx.setPixel(4 + lx, 10 + ly, true);
 
-        // Outdoor weather filled inverse capsule: [晴 24°] / [SUN 24°]
+        // Outdoor weather filled inverse capsule: [晴 24°] / [CLR 8°] / [SUN 24°]
         char pillTxt[28];
         if (hasWx) {
             if (zh) snprintf(pillTxt, sizeof(pillTxt), "%s %.0f°", wmoCondCn(effWmo), effTemp);
-            else    snprintf(pillTxt, sizeof(pillTxt), "%s %.0f°", wmoCondEn(effWmo), effTemp);
+            else    snprintf(pillTxt, sizeof(pillTxt), "%s %.0f°", wmoCondEn(effWmo, effDay), effTemp);
         } else {
             snprintf(pillTxt, sizeof(pillTxt), "--");
         }
@@ -1801,20 +2148,33 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         if (pillW < 24) pillW = 24;
         if (pillW > 66) pillW = 66;
         const int pillX = 8 + lx;
-        const int pillY = 2 + ly;
+        const int pillY = 4 + ly;
         M3eKit::drawPillFilled(gfx, pillX, pillY, pillW, 14, true, true);
         // FW-13 P1: clip over-wide weather capsule text (wmoCondEn(82)=HVY, 3 chars) inside pill
         if (tw <= pillW - 8) gfx.drawTextMix(pillX + (pillW - tw) / 2, pillY + 2, pillTxt, false);
         else gfx.drawTextMixClipped(pillX + 4, pillY + 2, pillW - 8, pillTxt, false);
+
+        // #FW-40: Crisp L2 mid text with subtle L0 dark moat in 4-GRAY mode (1-BIT keeps white halo)
+        auto drawMidText = [&](int tx, int ty, const char* txt) {
+            if (gfx.grayEnabled()) {
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        if (dx || dy) gfx.drawTextMixGray(tx + dx, ty + dy, txt, GfxCanvas::GRAY_0);
+                gfx.drawTextMixGray(tx, ty, txt, GfxCanvas::GRAY_2);
+            } else {
+                gfx.drawTextMixHalo(tx, ty, txt);
+            }
+        };
 
         // Row 2: outdoor humidity · Beaufort wind (mixed font; no CJK into ASCII API)
         if (hasWx) {
             char wxBuf[28];
             if (zh) snprintf(wxBuf, sizeof(wxBuf), "%u%% · %u级", static_cast<unsigned>(effHum), static_cast<unsigned>(effBft));
             else    snprintf(wxBuf, sizeof(wxBuf), "%u%% · BFT%u", static_cast<unsigned>(effHum), static_cast<unsigned>(effBft));
-            gfx.drawTextMixHalo(4 + lx, 17 + ly, wxBuf);
+            drawMidText(4 + lx, 20 + ly, wxBuf);
         } else {
-            M3eKit::drawTextHalo(gfx, "--%  --", 4 + lx, 19 + ly, 1, true);
+            if (gfx.grayEnabled()) drawMidText(4 + lx, 20 + ly, "--%  --");
+            else M3eKit::drawTextHalo(gfx, "--%  --", 4 + lx, 21 + ly, 1, true);
         }
 
         // Row 3: date / weekday
@@ -1824,27 +2184,47 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         } else {
             snprintf(dateBuf, sizeof(dateBuf), "%02u/%02u %s", snap.month, snap.day, WEEK_NAMES[snap.weekday % 7]);
         }
-        gfx.drawTextMixHalo(4 + lx, 27 + ly, dateBuf);
+        drawMidText(4 + lx, 31 + ly, dateBuf);
 
-        // Outlined status pill: NTP/RTC + radar presence dot + DND mark + unread badge
+        // #FW-40 M3E 1/3 bottom status capsule: L1 solid rounded capsule in 4-GRAY, outlined squircle in 1-BIT
         const int spX = 3 + lx;
-        const int spY = 42 + ly;
-        M3eKit::drawSquircleOutlined(gfx, spX, spY, 46, 11, 5, true, true);
-        gfx.drawText(spX + 5, spY + 2, snap.ntpSynced ? "NTP" : "RTC", 1, true);
-        const int dotCx = spX + 28;
-        const int dotCy = spY + 5;
-        if (snap.radarUartAlive || snap.radarPinPresent) gfx.fillCircle(dotCx, dotCy, 2, true);
-        else gfx.drawCircle(dotCx, dotCy, 2, true);
-        if (cfg.dnd_mute) {
-            for (int k = 0; k < 5; ++k) {
-                gfx.setPixel(spX + 34 + k, spY + 3 + k, true);
-                gfx.setPixel(spX + 38 - k, spY + 3 + k, true);
+        const int spY = 45 + ly;
+        if (gfx.grayEnabled()) {
+            gfx.fillRoundRectGray(spX, spY, 46, 13, 6, GfxCanvas::GRAY_1);
+            gfx.drawTextGray(spX + 6, spY + 3, snap.ntpSynced ? "NTP" : "RTC", 1, GfxCanvas::GRAY_3);
+            const int dotCx = spX + 30;
+            const int dotCy = spY + 6;
+            if (snap.radarUartAlive || snap.radarPinPresent) {
+                for (int dy = -2; dy <= 2; ++dy)
+                    for (int dx = -2; dx <= 2; ++dx)
+                        if (dx * dx + dy * dy <= 4) gfx.setPixelGray(dotCx + dx, dotCy + dy, GfxCanvas::GRAY_3);
+            } else {
+                gfx.drawCircleGray(dotCx, dotCy, 2, GfxCanvas::GRAY_2);
+            }
+            if (cfg.dnd_mute) {
+                for (int k = 0; k < 5; ++k) {
+                    gfx.setPixelGray(spX + 36 + k, spY + 4 + k, GfxCanvas::GRAY_3);
+                    gfx.setPixelGray(spX + 40 - k, spY + 4 + k, GfxCanvas::GRAY_3);
+                }
+            }
+        } else {
+            M3eKit::drawSquircleOutlined(gfx, spX, spY, 46, 11, 5, true, true);
+            gfx.drawText(spX + 5, spY + 2, snap.ntpSynced ? "NTP" : "RTC", 1, true);
+            const int dotCx = spX + 28;
+            const int dotCy = spY + 5;
+            if (snap.radarUartAlive || snap.radarPinPresent) gfx.fillCircle(dotCx, dotCy, 2, true);
+            else gfx.drawCircle(dotCx, dotCy, 2, true);
+            if (cfg.dnd_mute) {
+                for (int k = 0; k < 5; ++k) {
+                    gfx.setPixel(spX + 34 + k, spY + 3 + k, true);
+                    gfx.setPixel(spX + 38 - k, spY + 3 + k, true);
+                }
             }
         }
         // FW-05: real NotificationInbox unread 8-lobe flower badge
         if (snap.unreadNotifCount > 0) {
             const int bx = 57 + lx;
-            const int by = 48 + ly;
+            const int by = 51 + ly;
             M3eKit::drawCircleFill(gfx, bx, by, 6.4f, false);
             M3eKit::drawScallop8(gfx, bx, by, 5, nowMs * 0.0016f, true);
             char nb[4];
@@ -1866,12 +2246,16 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         }
     }
 
-    // ---- Lightning bolt with 1px black moat over everything ----
+    // ---- Lightning bolt over everything (4-gray soft glow, 1-bit black moat) ----
     if (boltStartMs_ != 0 && boltElMs < 190UL) {
-        GfxCanvas fg(gClockFgMask);
-        fg.clear(false);
-        drawLightningBolt(fg, boltElMs);
-        compositeFgWithMoat(gfx, gClockFgMask);
+        if (gfx.grayEnabled()) {
+            drawLightningBolt(gfx, boltElMs);
+        } else {
+            GfxCanvas fg(gClockFgMask);
+            fg.clear(false);
+            drawLightningBolt(fg, boltElMs);
+            compositeFgWithMoat(gfx, gClockFgMask);
+        }
     }
 }
 
@@ -1977,121 +2361,579 @@ void AppClock::renderGiantMinimal(GfxCanvas& gfx, const SensorSnapshot& snap, co
                                   const uint8_t nextD[6], const float prog[6], bool colonOn, const char* ampm,
                                   bool mode12h, bool hasWx, bool fxEnabled, uint32_t nowMs,
                                   int shiftX, int shiftY) {
-    (void)snap; (void)cfg; (void)effTemp; (void)effHum; (void)hasWx;
-    // Sparse far weather layer only (no left column / no foreground clutter): 2m readability.
-    if (fxEnabled) drawPsBackdrop(gfx, effWmo, effDay, effBft, nowMs);
-    GiantLayout L;
-    buildGiantLayout(nextD, shiftX, shiftY, L);
-    // 46px giant HH:MM centered
+    (void)effWmo; (void)effDay; (void)effTemp; (void)effHum; (void)effBft; (void)hasWx; (void)fxEnabled;
+    const bool g4 = gfx.grayEnabled();
+    const bool zh = (cfg.language == 1);
+
+    // #FW-40 M3E 2/3 — Approved Scheme 1 (3-column full-height golden composition):
+    //   LEFT:  full-height h=56 bold HH:MM (x=4..150) + pulsing L3/L1 colon
+    //   MID:   centered vertical L2 date / L1 divider / L2 weekday (/ L2 AM-PM in 12H)
+    //   RIGHT: full-height r=25 60s ring (cx=223, cy=31) with 280ms elastic expand on dial enter
+    if (lastSecSeen_ != snap.second) {
+        lastSecSeen_ = snap.second;
+        secAnchorMs_ = nowMs;
+    }
+    float subSec = (secAnchorMs_ != 0 && nowMs >= secAnchorMs_)
+                 ? (static_cast<float>(nowMs - secAnchorMs_) * 0.001f)
+                 : 0.0f;
+    if (subSec > 0.999f) subSec = 0.999f;
+    const float secSmooth = static_cast<float>(snap.second) + subSec;
+    const float targetFrac60 = constrain(secSmooth / 60.0f, 0.0f, 1.0f);
+
+    float expand01 = 1.0f;
+    if (dial1EnterMs_ != 0 && nowMs >= dial1EnterMs_) {
+        const uint32_t el = nowMs - dial1EnterMs_;
+        if (el < 280UL) {
+            const float t = static_cast<float>(el) / 280.0f;
+            const float q = 1.0f - t;
+            expand01 = 1.0f - q * q * q; // smooth ease-out cubic ring sweep
+        }
+    }
+    const float frac60 = targetFrac60 * expand01;
+
+    // Capsule thick-line helper matching M3eKit hero geometry (condensed width for 3-col golden balance)
+    auto thickCapLine = [&](float x0, float y0, float x1, float y1, float width, int clipY0, int clipY1) {
+        const float dx = x1 - x0;
+        const float dy = y1 - y0;
+        const float len2 = dx * dx + dy * dy;
+        const float r = width * 0.5f;
+        const int xa = max(0, static_cast<int>(floorf(fminf(x0, x1) - r - 1.0f)));
+        const int xb = min(GfxCanvas::W - 1, static_cast<int>(ceilf(fmaxf(x0, x1) + r + 1.0f)));
+        const int ya = max(clipY0, max(0, static_cast<int>(floorf(fminf(y0, y1) - r - 1.0f))));
+        const int yb = min(clipY1 - 1, min(GfxCanvas::H - 1, static_cast<int>(ceilf(fmaxf(y0, y1) + r + 1.0f))));
+        const float r2 = r * r;
+        for (int py = ya; py <= yb; ++py) {
+            const float fy = py + 0.5f;
+            for (int px = xa; px <= xb; ++px) {
+                const float fx = px + 0.5f;
+                float t = (len2 > 0.0001f) ? (((fx - x0) * dx + (fy - y0) * dy) / len2) : 0.0f;
+                if (t < 0.0f) t = 0.0f;
+                else if (t > 1.0f) t = 1.0f;
+                const float ddx = fx - (x0 + t * dx);
+                const float ddy = fy - (y0 + t * dy);
+                if (ddx * ddx + ddy * ddy <= r2) {
+                    if (g4) gfx.setPixelGray(px, py, GfxCanvas::GRAY_3);
+                    else    gfx.setPixel(px, py, true);
+                }
+            }
+        }
+    };
+    auto drawHeroW = [&](uint8_t d, int bx, int by, int bw, int bh, float sw, int cy0, int cy1) {
+        static const char* const SEGS[10] = {
+            "ABCDEF", "BC", "ABGED", "ABGCD", "FGBC",
+            "AFGCD", "AFGECD", "ABC", "ABCDEFG", "ABCDFG"
+        };
+        const char* s = SEGS[d % 10];
+        const float ht = sw * 0.5f;
+        const float L = static_cast<float>(bx) + ht;
+        const float R = static_cast<float>(bx + bw) - ht;
+        const float T = static_cast<float>(by) + ht;
+        const float B = static_cast<float>(by + bh) - ht;
+        const float M = (T + B) * 0.5f;
+        for (const char* p = s; *p; ++p) {
+            switch (*p) {
+                case 'A': thickCapLine(L, T, R, T, sw, cy0, cy1); break;
+                case 'B': thickCapLine(R, T, R, M, sw, cy0, cy1); break;
+                case 'C': thickCapLine(R, M, R, B, sw, cy0, cy1); break;
+                case 'D': thickCapLine(L, B, R, B, sw, cy0, cy1); break;
+                case 'E': thickCapLine(L, M, L, B, sw, cy0, cy1); break;
+                case 'F': thickCapLine(L, T, L, M, sw, cy0, cy1); break;
+                case 'G': thickCapLine(L, M, R, M, sw, cy0, cy1); break;
+            }
+        }
+    };
+
+    const int heroH = 56;
+    const int ty = 3 + shiftY;
+    const int dW = 28;
+    const int dOneW = 18;
+    const int colonW = 10;
+    const int gap = 5;
+    const float strokeW = 9.0f;
+    auto adv = [&](uint8_t d) { return (d == 1) ? dOneW : dW; };
+    const int totalW = adv(nextD[0]) + adv(nextD[1]) + colonW + adv(nextD[2]) + adv(nextD[3]) + gap * 4;
+    const int leftZoneX = 4 + shiftX;
+    const int leftZoneW = 146; // x=4..150
+    int x = leftZoneX + (leftZoneW - totalW) / 2;
+    if (x < 2) x = 2;
     for (int i = 0; i < 4; ++i) {
-        drawRollHero(gfx, static_cast<uint8_t>(i), L.boxX[i], L.y, L.boxW[i], 46, prevDigits_, curDigits_, prog);
+        if (i == 2) {
+            const float xc = x + colonW * 0.5f;
+            const float rad = colonOn ? 3.8f : 3.2f;
+            const uint8_t lv = colonOn ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1;
+            if (colonOn || g4) {
+                for (int cy = 0; cy < 2; ++cy) {
+                    const float yc = ty + heroH * (cy == 0 ? 0.31f : 0.69f);
+                    const int ir = static_cast<int>(ceilf(rad + 1.0f));
+                    for (int py = -ir; py <= ir; ++py) {
+                        for (int px = -ir; px <= ir; ++px) {
+                            const float fx = static_cast<float>(static_cast<int>(lroundf(xc)) + px) + 0.5f - xc;
+                            const float fy = static_cast<float>(static_cast<int>(lroundf(yc)) + py) + 0.5f - yc;
+                            if (fx * fx + fy * fy <= rad * rad) {
+                                if (g4) gfx.setPixelGray(static_cast<int>(lroundf(xc)) + px, static_cast<int>(lroundf(yc)) + py, lv);
+                                else    gfx.setPixel(static_cast<int>(lroundf(xc)) + px, static_cast<int>(lroundf(yc)) + py, true);
+                            }
+                        }
+                    }
+                }
+            }
+            x += colonW + gap;
+        }
+        const int cw = adv(nextD[i]);
+        if (i == 3) agingDigitRect_ = { static_cast<int16_t>(x), static_cast<int16_t>(ty), static_cast<int16_t>(x + cw - 1), static_cast<int16_t>(ty + heroH - 1) };
+        if (prog[i] < 1.0f && prevDigits_[i] != curDigits_[i]) {
+            gfx.fillRect(x, ty, cw, heroH, false);
+            float p = constrain(prog[i], 0.0f, 1.0f);
+            const float c1 = 1.70158f;
+            const float c3 = c1 + 1.0f;
+            const float q = p - 1.0f;
+            const float e = 1.0f + c3 * q * q * q + c1 * q * q;
+            const int offPrev = static_cast<int>(lroundf(e * static_cast<float>(heroH)));
+            const int offCur = offPrev - heroH;
+            drawHeroW(prevDigits_[i], x, ty + offPrev, cw, heroH, strokeW, ty, ty + heroH);
+            drawHeroW(curDigits_[i], x, ty + offCur, cw, heroH, strokeW, ty, ty + heroH);
+        } else {
+            drawHeroW(curDigits_[i], x, ty, cw, heroH, strokeW, 0, GfxCanvas::H);
+        }
+        x += cw + gap;
     }
-    if (colonOn) {
-        M3eKit::drawHeroGlyph(gfx, ':', L.colonX, L.y, 46, true, true);
-    }
-    // Right-side clear 20px SS centered vertically against HH:MM
-    for (int i = 0; i < 2; ++i) {
-        const uint8_t idx = static_cast<uint8_t>(4 + i);
-        drawRollHero(gfx, idx, L.boxX[idx], L.secY, L.boxW[idx], 20, prevDigits_, curDigits_, prog);
-    }
+
+    // Middle vertical column (x=155..192, center=173): L2 date / L1 short divider / L2 weekday (/ PM)
+    const int mcx = 173 + shiftX;
+    char dateBuf[16];
+    snprintf(dateBuf, sizeof(dateBuf), "%02u/%02u", static_cast<unsigned>(snap.month), static_cast<unsigned>(snap.day));
+    const char* weekStr = zh ? WEEK_NAMES_CN[snap.weekday % 7] : WEEK_NAMES[snap.weekday % 7];
+    const int wDate = gfx.measureTextMix(dateBuf);
+    const int wWeek = gfx.measureTextMix(weekStr);
+    auto drawVertText = [&](int tx, int tyLine, const char* txt) {
+        if (g4) gfx.drawTextMixGray(tx, tyLine, txt, GfxCanvas::GRAY_2);
+        else    gfx.drawTextMix(tx, tyLine, txt, true);
+    };
     if (mode12h && ampm && ampm[0]) {
-        M3eKit::drawText35RightHalo(gfx, ampm, 249 + shiftX, 51 + shiftY, true, 4);
+        const char* ap = (ampm[0] == 'P') ? "PM" : "AM";
+        const int wAm = gfx.measureTextMix(ap);
+        drawVertText(mcx - wDate / 2, 11 + shiftY, dateBuf);
+        if (g4) gfx.drawHLineGray(mcx - 8, 25 + shiftY, 16, GfxCanvas::GRAY_1);
+        else    gfx.drawHLine(mcx - 8, 25 + shiftY, 16, true);
+        drawVertText(mcx - wWeek / 2, 29 + shiftY, weekStr);
+        drawVertText(mcx - wAm / 2, 42 + shiftY, ap);
+    } else {
+        drawVertText(mcx - wDate / 2, 17 + shiftY, dateBuf);
+        if (g4) gfx.drawHLineGray(mcx - 8, 31 + shiftY, 16, GfxCanvas::GRAY_1);
+        else    gfx.drawHLine(mcx - 8, 31 + shiftY, 16, true);
+        drawVertText(mcx - wWeek / 2, 36 + shiftY, weekStr);
     }
-    // Bottom full-width 60s M3 gap track
-    M3eKit::drawM3LinearGapTrack(gfx, 6 + shiftX, 242 + shiftX, 58 + shiftY,
-                                 static_cast<float>(snap.second) / 60.0f, true);
-    // FW-13 P1: lightning bolt also renders on Giant Minimal
-    if (fxEnabled && boltStartMs_ != 0) {
-        const uint32_t boltElMs = static_cast<uint32_t>(nowMs - boltStartMs_);
-        if (boltElMs < 190UL) drawLightningBolt(gfx, boltElMs);
+
+    // Right full-height 60s ring: r=25, cx=223, cy=31, width=3px (1-BIT dashed track fallback)
+    const int rcx = 223 + shiftX;
+    const int rcy = 31 + shiftY;
+    constexpr float R = 25.0f;
+    constexpr float HALF_W = 1.5f;
+    constexpr float kTwoPi = 6.2831853f;
+    constexpr float START_A = -1.5707963f;
+    const float sweep = frac60 * kTwoPi;
+    const int xa = rcx - 28;
+    const int xb = rcx + 28;
+    const int ya = rcy - 28;
+    const int yb = rcy + 28;
+    for (int py = ya; py <= yb; ++py) {
+        if (py < 0 || py >= GfxCanvas::H) continue;
+        const float dy = static_cast<float>(py) + 0.5f - static_cast<float>(rcy);
+        for (int px = xa; px <= xb; ++px) {
+            if (px < 0 || px >= GfxCanvas::W) continue;
+            const float dx = static_cast<float>(px) + 0.5f - static_cast<float>(rcx);
+            const float d = sqrtf(dx * dx + dy * dy);
+            if (fabsf(d - R) > HALF_W) continue;
+            float a = atan2f(dy, dx) - START_A;
+            if (a < 0.0f) a += kTwoPi;
+            const bool inArc = (a <= sweep && frac60 > 0.001f);
+            if (g4) {
+                if (inArc) {
+                    const uint8_t lv = (sweep - a < 0.30f) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2;
+                    gfx.setPixelGray(px, py, lv);
+                } else {
+                    gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
+                }
+            } else {
+                if (inArc) {
+                    gfx.setPixel(px, py, true);
+                } else if (fabsf(d - R) <= 0.65f && (((px + py) & 1) == 0)) {
+                    gfx.setPixel(px, py, true);
+                }
+            }
+        }
     }
+    const float endA = START_A + sweep;
+    const float dotX = static_cast<float>(rcx) + cosf(endA) * R;
+    const float dotY = static_cast<float>(rcy) + sinf(endA) * R;
+    M3eKit::drawCircleFill(gfx, dotX, dotY, 2.2f, true);
+
+    char secStr[4];
+    snprintf(secStr, sizeof(secStr), "%02u", static_cast<unsigned>(snap.second));
+    const int secH = 16;
+    const int secW = M3eKit::heroMeasure(secStr, secH);
+    M3eKit::drawHeroText(gfx, secStr, rcx - secW / 2, rcy - 11, secH, true, false);
+    const int slw = gfx.measureText35Width("SEC", 4);
+    if (g4) gfx.drawText35Gray(rcx - slw / 2, rcy + 8, "SEC", GfxCanvas::GRAY_2, 4);
+    else    gfx.drawText35(rcx - slw / 2, rcy + 8, "SEC", true, 4);
 }
 
 // ============================================================================
-// FW-12 Dial 2 — DUAL CLIMATE: left 36px HH:MM + capsule SS + short date line;
-// right two compact M3E rounded cards: outdoor weather + hi/lo, indoor AHT20.
+// #FW-43 M3E 3/3 — SOFT-GLOW ROUNDED BENTO ALL-IN-ONE DESK DASHBOARD
+//   Left L0 breathing space: HH:MM + SS + date + compact wx icon
+//   Right-top L1 rounded pill: live song marquee + progress OR [IN] room env
+//   Right-bottom L1 rounded pills: CPU/GPU 4-gray waveforms OR merged [OUT] card
 // ============================================================================
 void AppClock::renderDualClimate(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,
                                  uint8_t effWmo, bool effDay, float effTemp, uint8_t effHum, uint8_t effBft,
                                  const uint8_t nextD[6], const float prog[6], bool colonOn, const char* ampm,
                                  bool mode12h, bool hasWx, bool fxEnabled, uint32_t nowMs,
                                  int shiftX, int shiftY) {
+    (void)effBft; (void)nextD; (void)prog; (void)fxEnabled;
+    const bool g4 = gfx.grayEnabled();
     const bool zh = (cfg.language == 1);
-    (void)effHum;
-    if (fxEnabled) {
-        drawPsBackdrop(gfx, effWmo, effDay, effBft, nowMs);
-        drawWeatherParticles(gfx, effWmo, effBft, nowMs);
+
+    bool pcConn = false;
+    uint8_t cpuPct = 0, gpuPct = 0, gpuTempC = 0, sparkN = 0;
+    uint8_t cpuSpark[32]{}, gpuSpark[32]{};
+    if (pcDashGetter_) pcDashGetter_(nowMs, pcConn, cpuPct, gpuPct, gpuTempC, cpuSpark, gpuSpark, sparkN);
+
+    const bool hasMedia = snap.mediaValid && snap.mediaTitle[0] != '\0';
+    uint8_t dispH = snap.hour;
+    if (mode12h) { dispH %= 12; if (dispH == 0) dispH = 12; }
+    char hm[8], ss[4], dateBuf[20], wxTag[20];
+    snprintf(hm, sizeof(hm), "%02u:%02u", static_cast<unsigned>(dispH), static_cast<unsigned>(snap.minute));
+    snprintf(ss, sizeof(ss), "%02u", static_cast<unsigned>(snap.second));
+    if (zh) snprintf(dateBuf, sizeof(dateBuf), "%02u/%02u %s", snap.month, snap.day, WEEK_NAMES_CN[snap.weekday % 7]);
+    else    snprintf(dateBuf, sizeof(dateBuf), "%02u/%02u %s", snap.month, snap.day, WEEK_NAMES[snap.weekday % 7]);
+    if (effTemp > -0.5f && effTemp < 0.0f) effTemp = 0.0f;
+    snprintf(wxTag, sizeof(wxTag), "%.0fC %s", static_cast<double>(effTemp), hasWx ? wmoCondEn(effWmo, effDay) : "--");
+
+    auto drawTile = [&](int tx, int ty, int tw, int th, int r) {
+        if (g4) gfx.fillRoundRectGray(tx, ty, tw, th, r, GfxCanvas::GRAY_1);
+        else    gfx.drawRoundRect(tx, ty, tw, th, r, true);
+    };
+    auto drawBadge = [&](int px, int py, int pw, int ph, int pr, const char* txt) {
+        if (g4) {
+            gfx.fillRoundRectGray(px, py, pw, ph, pr, GfxCanvas::GRAY_3);
+            const int tw = gfx.measureText35Width(txt, 4);
+            gfx.drawText35Gray(px + (pw - tw) / 2, py + (ph - 5) / 2, txt, GfxCanvas::GRAY_0, 4);
+        } else {
+            gfx.fillRoundRect(px, py, pw, ph, pr, true);
+            const int tw = gfx.measureText35Width(txt, 4);
+            gfx.drawText35(px + (pw - tw) / 2, py + (ph - 5) / 2, txt, false, 4);
+        }
+    };
+    auto drawTempL3 = [&](int tx, int ty, float val, bool ok) {
+        char num[12];
+        if (ok) {
+            if (val > -0.05f && val < 0.0f) val = 0.0f;
+            snprintf(num, sizeof(num), "%.1f", static_cast<double>(val));
+        } else snprintf(num, sizeof(num), "--.-");
+        const int nw = gfx.measureTextWidth(num, 2);
+        if (g4) gfx.drawTextGray(tx, ty, num, 2, GfxCanvas::GRAY_3);
+        else    gfx.drawText(tx, ty, num, 2, true);
+        const int dx = tx + nw + 1, dy = ty + 1;
+        if (g4) {
+            gfx.setPixelGray(dx + 1, dy, GfxCanvas::GRAY_3); gfx.setPixelGray(dx, dy + 1, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(dx + 2, dy + 1, GfxCanvas::GRAY_3); gfx.setPixelGray(dx + 1, dy + 2, GfxCanvas::GRAY_3);
+        } else {
+            gfx.setPixel(dx + 1, dy, true); gfx.setPixel(dx, dy + 1, true);
+            gfx.setPixel(dx + 2, dy + 1, true); gfx.setPixel(dx + 1, dy + 2, true);
+        }
+    };
+
+    // ---- LEFT pure L0 breathing space: FIXED-SLOT HH : MM (ZERO colon-blink jitter!) ----
+    const int lx = 4 + shiftX;
+    const int ly = 12 + shiftY;
+    char hhStr[4], mmStr[4];
+    snprintf(hhStr, sizeof(hhStr), "%02u", static_cast<unsigned>(dispH));
+    snprintf(mmStr, sizeof(mmStr), "%02u", static_cast<unsigned>(snap.minute));
+    const int hGap = M3eKit::heroMetrics(22).gap;
+    const int hhW = M3eKit::heroMeasure(hhStr, 22);
+    const int cSlotW = M3eKit::heroAdvance(':', 22);
+    const int colonX = lx + hhW + hGap;
+    const int mmX = colonX + cSlotW + hGap;
+    const int mmW = M3eKit::heroMeasure(mmStr, 22);
+    const int m2W = M3eKit::heroAdvance(mmStr[1], 22);
+    M3eKit::drawHeroText(gfx, hhStr, lx, ly, 22, true, false);
+    if (colonOn) {
+        M3eKit::drawHeroGlyph(gfx, ':', colonX, ly, 22, true, false);
+    } else if (g4) {
+        uint8_t ctmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+        GfxCanvas csg(ctmp);
+        M3eKit::drawHeroGlyph(csg, ':', colonX, ly, 22, true, false);
+        for (int py = max(0, ly); py < min(GfxCanvas::H, ly + 23); ++py)
+            for (int px = max(0, colonX); px < min(GfxCanvas::W, colonX + cSlotW + 1); ++px)
+                if (csg.getPixel(px, py)) gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
     }
-    // ---- Left half: 36px HH:MM ----
-    const int h36 = 36;
-    const int gap36 = M3eKit::heroMetrics(h36).gap;
-    const int ty = 2 + shiftY;
-    int x = 4 + shiftX;
+    M3eKit::drawHeroText(gfx, mmStr, mmX, ly, 22, true, false);
+    // Register exact single minute-ones digit rect for isolated ballast aging!
+    agingDigitRect_ = { static_cast<int16_t>(mmX + mmW - m2W), static_cast<int16_t>(ly),
+                        static_cast<int16_t>(mmX + mmW), static_cast<int16_t>(ly + 22) };
+    const int hmEnd = mmX + mmW + 4;
+    if (g4) {
+        uint8_t tmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+        GfxCanvas sg(tmp);
+        M3eKit::drawHeroText(sg, ss, min(hmEnd, 82 + shiftX), ly + 2, 11, true, false);
+        for (int py = max(0, ly); py < min(GfxCanvas::H, ly + 17); ++py)
+            for (int px = max(0, hmEnd - 2); px < min(GfxCanvas::W, 104 + shiftX); ++px)
+                if (sg.getPixel(px, py)) gfx.setPixelGray(px, py, GfxCanvas::GRAY_2);
+    } else {
+        M3eKit::drawHeroText(gfx, ss, min(hmEnd, 82 + shiftX), ly + 2, 11, true, false);
+    }
+    if (mode12h && ampm && ampm[0]) {
+        if (g4) gfx.drawText35Gray(min(hmEnd, 82 + shiftX), ly + 16, ampm, GfxCanvas::GRAY_2, 4);
+        else    gfx.drawText35(min(hmEnd, 82 + shiftX), ly + 16, ampm, true, 4);
+    }
+    if (g4) gfx.drawTextMixClippedGray(lx + 1, 38 + shiftY, 96, dateBuf, GfxCanvas::GRAY_2);
+    else    gfx.drawTextMixClipped(lx + 1, 38 + shiftY, 96, dateBuf, true);
+    drawCompactWxIcon(gfx, lx + 1, 50 + shiftY, effWmo, effDay);
+    if (g4) gfx.drawText35Gray(lx + 16, 51 + shiftY, wxTag, GfxCanvas::GRAY_2, 4);
+    else    gfx.drawText35(lx + 16, 51 + shiftY, wxTag, true, 4);
+
+    // ---- RIGHT-TOP L1 rounded wide card: Media Marquee OR Indoor Comfort ----
+    const int rx = 107 + shiftX, ry = 4 + shiftY, rw = 143, rh = 25;
+    drawTile(rx, ry, rw, rh, 6);
+    if (hasMedia) {
+        // L3 circular music/play icon
+        const int icx = rx + 10, icy = ry + 10;
+        if (g4) {
+            gfx.fillCircle(icx, icy, 5, true);
+            if (snap.mediaPlaying) {
+                gfx.fillRectGray(icx - 2, icy - 2, 1, 5, GfxCanvas::GRAY_0);
+                gfx.fillRectGray(icx - 1, icy - 1, 1, 3, GfxCanvas::GRAY_0);
+                gfx.setPixelGray(icx, icy, GfxCanvas::GRAY_0);
+            } else {
+                gfx.fillRectGray(icx - 2, icy - 2, 1, 5, GfxCanvas::GRAY_0);
+                gfx.fillRectGray(icx + 1, icy - 2, 1, 5, GfxCanvas::GRAY_0);
+            }
+        } else {
+            gfx.fillCircle(icx, icy, 5, true);
+            gfx.fillRect(icx - 1, icy - 2, 2, 4, false);
+        }
+        drawClockMarqueeMix(gfx, rx + 20, ry + 5, rw - 26, snap.mediaTitle, nowMs, GfxCanvas::GRAY_3);
+        const float pf = (snap.mediaDurSec > 0) ? constrain(static_cast<float>(snap.mediaPosSec) / static_cast<float>(snap.mediaDurSec), 0.0f, 1.0f) : 0.35f;
+        const int bx = rx + 8, by = ry + 19, bw = rw - 16;
+        if (g4) {
+            gfx.fillRectGray(bx, by, bw, 3, GfxCanvas::GRAY_2);
+            const int fw = max(2, static_cast<int>(lroundf(bw * pf)));
+            gfx.fillRectGray(bx, by, fw, 3, GfxCanvas::GRAY_3);
+        } else {
+            gfx.drawRect(bx, by, bw, 3, true);
+            gfx.fillRect(bx, by, max(1, static_cast<int>(lroundf(bw * pf))), 3, true);
+        }
+    } else {
+        drawBadge(rx + 6, ry + 7, 17, 11, 4, "IN");
+        drawTempL3(rx + 28, ry + 6, snap.tempC, snap.ahtOk);
+        char rhBuf[12];
+        const char* comfort = "LOCAL";
+        if (snap.ahtOk) {
+            snprintf(rhBuf, sizeof(rhBuf), "%u%%", static_cast<unsigned>(lroundf(snap.humidityPct)));
+            if (snap.humidityPct < 35.0f) comfort = "DRY";
+            else if (snap.humidityPct > 68.0f) comfort = "HUMID";
+            else comfort = "COMFORT";
+        } else snprintf(rhBuf, sizeof(rhBuf), "--%%");
+        if (g4) {
+            gfx.drawText35Gray(rx + 96, ry + 6, rhBuf, GfxCanvas::GRAY_2, 4);
+            gfx.drawText35Gray(rx + 96, ry + 14, comfort, GfxCanvas::GRAY_2, 4);
+        } else {
+            gfx.drawText35(rx + 96, ry + 6, rhBuf, true, 4);
+            gfx.drawText35(rx + 96, ry + 14, comfort, true, 4);
+        }
+    }
+
+    // ---- RIGHT-BOTTOM: dual CPU/GPU L1 waveform cards OR merged OUT pill ----
+    const int by = 33 + shiftY, bh = 26;
+    if (pcConn) {
+        const int cw = 69;
+        drawTile(rx, by, cw, bh, 6);
+        drawTile(rx + 74, by, cw, bh, 6);
+        char cBuf[16], gBuf[16];
+        snprintf(cBuf, sizeof(cBuf), "%u%%", static_cast<unsigned>(cpuPct));
+        snprintf(gBuf, sizeof(gBuf), "%u%%", static_cast<unsigned>(gpuPct));
+        const int cVw = gfx.measureTextWidth(cBuf, 1);
+        const int gVw = gfx.measureTextWidth(gBuf, 1);
+        if (g4) {
+            gfx.drawText35Gray(rx + 6, by + 5, "CPU", GfxCanvas::GRAY_2, 4);
+            gfx.drawTextGray(rx + cw - 5 - cVw, by + 4, cBuf, 1, GfxCanvas::GRAY_3);
+            gfx.drawText35Gray(rx + 80, by + 5, "GPU", GfxCanvas::GRAY_2, 4);
+            gfx.drawTextGray(rx + 74 + cw - 5 - gVw, by + 4, gBuf, 1, GfxCanvas::GRAY_3);
+        } else {
+            gfx.drawText35(rx + 6, by + 5, "CPU", true, 4);
+            gfx.drawText(rx + cw - 5 - cVw, by + 4, cBuf, 1, true);
+            gfx.drawText35(rx + 80, by + 5, "GPU", true, 4);
+            gfx.drawText(rx + 74 + cw - 5 - gVw, by + 4, gBuf, 1, true);
+        }
+        drawDashAreaWave(gfx, rx + 5, by + 23, cw - 10, 10, cpuSpark, sparkN > 1 ? sparkN : 0, true);
+        drawDashAreaWave(gfx, rx + 79, by + 23, cw - 10, 10, gpuSpark, sparkN > 1 ? sparkN : 0, true);
+    } else {
+        drawTile(rx, by, rw, bh, 6);
+        drawBadge(rx + 6, by + 7, 22, 11, 4, "OUT");
+        drawTempL3(rx + 33, by + 6, effTemp, hasWx);
+        char outSub[24];
+        if (hasWx) snprintf(outSub, sizeof(outSub), "%s %u%%", wmoCondEn(effWmo, effDay), static_cast<unsigned>(effHum));
+        else snprintf(outSub, sizeof(outSub), "LOCAL");
+        const int ow = gfx.measureText35Width(outSub, 4);
+        if (g4) gfx.drawText35Gray(rx + rw - 8 - ow, by + 10, outSub, GfxCanvas::GRAY_2, 4);
+        else    gfx.drawText35(rx + rw - 8 - ow, by + 10, outSub, true, 4);
+    }
+}
+
+void AppClock::renderM3eEarth(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,
+                              uint8_t effWmo, bool effDay, float effTemp, uint8_t effHum, uint8_t effBft,
+                              const uint8_t nextD[6], const float prog[6], bool colonOn, const char* ampm,
+                              bool mode12h, bool hasWx, bool fxEnabled, uint32_t nowMs,
+                              int shiftX, int shiftY) {
+    (void)effHum; (void)effBft; (void)fxEnabled; (void)nextD; (void)prog; (void)ampm; (void)mode12h;
+    const bool g4 = (cfg.grayMode != 0) && gfx.grayEnabled();
+    const bool zh = (cfg.language == 1);
+    const float hour24 = static_cast<float>(snap.hour) + static_cast<float>(snap.minute) / 60.0f +
+                         static_cast<float>(snap.second) / 3600.0f;
+    const float viewLon = EarthHorizonRenderer::lonForTzOffsetSec(cfg.tzOffsetSec);
+
+    // 1) Shared geostationary satellite Earth (live clouds when synced, seamless NASA fallback)
+    gEarthHorizon.renderBackdrop(gfx, hour24, nowMs, g4, viewLon);
+
+    // 2) Gliding orbital satellite dot high in right deep space (clear of Earth & clock)
+    const float satP = fmodf(static_cast<float>(nowMs) * 0.000018f, 1.0f);
+    const int satX = 128 + static_cast<int>(lroundf(satP * 112.0f));
+    const int satY = 12 - static_cast<int>(lroundf(sinf(satP * 3.14159f) * 5.0f));
+    if (satX >= 120 && satX < GfxCanvas::W - 2 && satY >= 3 && satY < 16) {
+        if (g4) {
+            gfx.setPixelGray(satX, satY, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(satX - 1, satY, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(satX + 1, satY, GfxCanvas::GRAY_1);
+        } else {
+            gfx.setPixel(satX, satY, true);
+        }
+    }
+
+    // 3) Top-right 4-dot Worm liquid indicator aligned at y=5
+    if (wormPrevDial_ == 255) {
+        wormPrevDial_ = wormFromDial_ = 3;
+        wormDialStartMs_ = 0;
+    } else if (wormPrevDial_ != 3) {
+        wormFromDial_ = wormPrevDial_;
+        wormPrevDial_ = 3;
+        wormDialStartMs_ = nowMs;
+    }
+    const float dialWormP = (wormDialStartMs_ != 0 && (nowMs - wormDialStartMs_) < 260UL)
+        ? (static_cast<float>(nowMs - wormDialStartMs_) / 260.0f) : 1.0f;
+    LoneTrailKit::drawWormDots(gfx, 248, 5, 4, static_cast<int>(wormFromDial_ % 4), 3, dialWormP, 9, 1, 3, true);
+
+    // 4) Top-left pure-black deep space: M3E rounded bold HH:MM (fixed slots -> ZERO colon jitter!)
+    constexpr int heroH = 22;
+    const int heroGap = M3eKit::heroMetrics(heroH).gap;
+    const int slotW = M3eKit::heroAdvance('8', heroH);
+    const int colonW = M3eKit::heroAdvance(':', heroH);
+    const int tx0 = 4 + shiftX;
+    const int ty0 = 3 + shiftY;
+    int cx = tx0;
+    int m2x0 = 0, m2x1 = 0;
     for (int i = 0; i < 4; ++i) {
         if (i == 2) {
-            const int cw = M3eKit::heroAdvance(':', h36);
-            if (colonOn) M3eKit::drawHeroGlyph(gfx, ':', x, ty, h36, true, true);
-            x += cw + gap36;
+            if (colonOn) {
+                M3eKit::drawHeroGlyph(gfx, ':', cx, ty0, heroH, true, false);
+            } else if (g4) {
+                uint8_t ctmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+                GfxCanvas cg(ctmp);
+                M3eKit::drawHeroGlyph(cg, ':', cx, ty0, heroH, true, false);
+                for (int py = ty0; py < ty0 + heroH; ++py)
+                    for (int px = cx; px < cx + colonW; ++px)
+                        if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H && cg.getPixel(px, py))
+                            gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
+            }
+            cx += colonW + heroGap;
         }
-        const int w = M3eKit::heroAdvance(static_cast<char>('0' + nextD[i]), h36);
-        drawRollHero(gfx, static_cast<uint8_t>(i), x, ty, w, h36, prevDigits_, curDigits_, prog);
-        x += w + gap36;
+        const char ch = static_cast<char>('0' + curDigits_[i]);
+        const int dw = M3eKit::heroAdvance(ch, heroH);
+        const int dx = cx + (slotW - dw) / 2;
+        M3eKit::drawHeroGlyph(gfx, ch, dx, ty0, heroH, true, false);
+        if (i == 3) { m2x0 = cx; m2x1 = cx + slotW; }
+        cx += slotW + heroGap;
     }
-    // Capsule seconds (inverse filled M3 pill) + short date line (AM/PM appended in 12H mode)
-    char secStr[4];
-    snprintf(secStr, sizeof(secStr), "%02u", static_cast<unsigned>(snap.second));
-    const int pillW = M3eKit::drawPillText(gfx, 4 + shiftX, 40 + shiftY, 13, secStr, true, true, 5);
-    char dateBuf[32];
-    if (zh) snprintf(dateBuf, sizeof(dateBuf), "%02u/%02u %s%s", snap.month, snap.day,
-                     WEEK_NAMES_CN[snap.weekday % 7], (mode12h && ampm && ampm[0]) ? (ampm[0] == 'P' ? " PM" : " AM") : "");
-    else    snprintf(dateBuf, sizeof(dateBuf), "%02u/%02u %s%s", snap.month, snap.day,
-                     WEEK_NAMES[snap.weekday % 7], (mode12h && ampm && ampm[0]) ? (ampm[0] == 'P' ? " PM" : " AM") : "");
-    gfx.drawTextMix(4 + shiftX + pillW + 6, 42 + shiftY, dateBuf, true);
+    agingDigitRect_ = { static_cast<int16_t>(m2x0), static_cast<int16_t>(ty0),
+                        static_cast<int16_t>(m2x1), static_cast<int16_t>(ty0 + heroH) };
 
-    // ---- Right half: two compact M3E rounded climate cards ----
-    auto drawMiniCard = [&](int cx, int cy, int cw, int ch, const char* txt) {
-        gfx.fillRoundRect(cx - 1, cy - 1, cw + 2, ch + 2, 6, false);
-        gfx.fillRoundRect(cx, cy, cw, ch, 5, false);
-        gfx.drawRoundRect(cx, cy, cw, ch, 5, true);
-        int tw = gfx.measureTextMix(txt);
-        int tx = cx + (cw - tw) / 2;
-        if (tx < cx + 3) { tx = cx + 3; gfx.drawTextMixClipped(tx, cy + 7, cw - 6, txt, true); }
-        else gfx.drawTextMix(tx, cy + 7, txt, true);
-    };
-    char outTxt[48];
-    const char* cond = zh ? wmoCondCn(effWmo) : wmoCondEn(effWmo);
-    if (zh) {
-        if (hasWx && snap.hasWeatherMinMax)
-            snprintf(outTxt, sizeof(outTxt), "室外 %s %.0f° / %.0f~%.0f°", cond, static_cast<double>(effTemp),
-                     static_cast<double>(snap.weatherTempMinC), static_cast<double>(snap.weatherTempMaxC));
-        else if (hasWx)
-            snprintf(outTxt, sizeof(outTxt), "室外 %s %.0f°", cond, static_cast<double>(effTemp));
-        else snprintf(outTxt, sizeof(outTxt), "室外 --");
+    // Soft L2 seconds right next to HH:MM (fixed slot, rounded M3E glyph)
+    constexpr int secH = 11;
+    const int secGap = M3eKit::heroMetrics(secH).gap;
+    const int secSlot = M3eKit::heroAdvance('8', secH);
+    const int sx0 = cx + 2;
+    const int sy0 = ty0 + heroH - secH - 1;
+    uint8_t stmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+    GfxCanvas sg(stmp);
+    for (int i = 0; i < 2; ++i) {
+        const char sch = static_cast<char>('0' + curDigits_[4 + i]);
+        const int sw = M3eKit::heroAdvance(sch, secH);
+        M3eKit::drawHeroGlyph(sg, sch, sx0 + i * (secSlot + secGap) + (secSlot - sw) / 2, sy0, secH, true, false);
+    }
+    const uint8_t secLv = g4 ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_3;
+    for (int py = sy0; py <= sy0 + secH; ++py) {
+        for (int px = sx0; px <= sx0 + 2 * secSlot + secGap + 1; ++px) {
+            if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H && sg.getPixel(px, py)) {
+                if (g4) gfx.setPixelGray(px, py, secLv);
+                else    gfx.setPixel(px, py, true);
+            }
+        }
+    }
+
+    // 5) Sleek M3E L1 tonal rounded capsule below HH:MM — #V12-A EXACT ink-bbox horizontal & vertical centering!
+    char pillTxt[36];
+    if (effTemp > -0.5f && effTemp < 0.0f) effTemp = 0.0f;
+    if (hasWx) {
+        if (zh) snprintf(pillTxt, sizeof(pillTxt), "%s · %s %.0f°",
+                         EarthHorizonRenderer::phaseTagCnForHour(hour24), wmoCondCn(effWmo), static_cast<double>(effTemp));
+        else    snprintf(pillTxt, sizeof(pillTxt), "%s · %s %.0fC",
+                         EarthHorizonRenderer::phaseTagForHour(hour24), wmoCondEn(effWmo, effDay), static_cast<double>(effTemp));
     } else {
-        if (hasWx && snap.hasWeatherMinMax)
-            snprintf(outTxt, sizeof(outTxt), "OUT %s %.0f° / %.0f~%.0f°", cond, static_cast<double>(effTemp),
-                     static_cast<double>(snap.weatherTempMinC), static_cast<double>(snap.weatherTempMaxC));
-        else if (hasWx)
-            snprintf(outTxt, sizeof(outTxt), "OUT %s %.0f°", cond, static_cast<double>(effTemp));
-        else snprintf(outTxt, sizeof(outTxt), "OUT --");
+        if (zh) snprintf(pillTxt, sizeof(pillTxt), "%s · --°", EarthHorizonRenderer::phaseTagCnForHour(hour24));
+        else    snprintf(pillTxt, sizeof(pillTxt), "%s · --C", EarthHorizonRenderer::phaseTagForHour(hour24));
     }
-    drawMiniCard(124 + shiftX, 2 + shiftY, 126, 25, outTxt);
-
-    char inTxt[48];
-    if (snap.ahtOk) {
-        if (zh) snprintf(inTxt, sizeof(inTxt), "室内 %.1f° %.0f%%", static_cast<double>(snap.tempC), static_cast<double>(snap.humidityPct));
-        else    snprintf(inTxt, sizeof(inTxt), "IN %.1f° %.0f%%", static_cast<double>(snap.tempC), static_cast<double>(snap.humidityPct));
-    } else {
-        snprintf(inTxt, sizeof(inTxt), "%s", zh ? "室内 --" : "IN --");
+    // Render into scratch buffer starting at (4, 2) and measure ACTUAL lit pixel bbox
+    // (eliminates advance mismatch for '·', '°', mixed CJK/ASCII glyphs!)
+    uint8_t ptmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+    GfxCanvas pg(ptmp);
+    pg.drawTextMix(4, 2, pillTxt, true);
+    int minX = 999, maxX = -1, minY = 999, maxY = -1;
+    for (int y = 0; y < 18; ++y) {
+        for (int x = 0; x < 120; ++x) {
+            if (pg.getPixel(x, y)) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
     }
-    drawMiniCard(124 + shiftX, 30 + shiftY, 126, 25, inTxt);
-
-    // Bottom 60s M3 gap track
-    M3eKit::drawM3LinearGapTrack(gfx, 6 + shiftX, 242 + shiftX, 58 + shiftY,
-                                 static_cast<float>(snap.second) / 60.0f, true);
-    if (boltStartMs_ != 0 && fxEnabled) {
-        const uint32_t boltElMs = static_cast<uint32_t>(nowMs - boltStartMs_);
-        if (boltElMs < 190UL) drawLightningBolt(gfx, boltElMs);
+    const int inkW = (maxX >= minX) ? (maxX - minX + 1) : 20;
+    const int inkH = (maxY >= minY) ? (maxY - minY + 1) : 9;
+    int pillW = inkW + 12;
+    if (pillW < 38) pillW = 38;
+    if (pillW > 86) pillW = 86;
+    const int px = 4 + shiftX;
+    const int py = 28 + shiftY;
+    const int ph = 13;
+    if (g4) gfx.fillRoundRectGray(px, py, pillW, ph, 6, GfxCanvas::GRAY_1);
+    else {
+        gfx.fillRoundRect(px, py, pillW, ph, 6, false);
+        gfx.drawRoundRect(px, py, pillW, ph, 6, true);
+    }
+    if (maxX >= minX) {
+        const int drawW = (inkW <= pillW - 6) ? inkW : (pillW - 6);
+        const int dstX0 = px + (pillW - drawW) / 2;
+        const int dstY0 = py + (ph - inkH) / 2;
+        for (int dy = 0; dy < inkH; ++dy) {
+            for (int dx = 0; dx < drawW; ++dx) {
+                if (pg.getPixel(minX + dx, minY + dy)) {
+                    const int tx = dstX0 + dx;
+                    const int ty = dstY0 + dy;
+                    if (g4) gfx.setPixelGray(tx, ty, GfxCanvas::GRAY_3);
+                    else    gfx.setPixel(tx, ty, true);
+                }
+            }
+        }
     }
 }
 
@@ -2138,7 +2980,7 @@ static void drawLoneTimeRoll(GfxCanvas& gfx, const char* str, const uint8_t cur[
 void AppClock::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                                const DeviceSettings& cfg, uint32_t nowMs) {
     gfx.clear(false);
-    const uint8_t demoId = (cfg.weatherDemo <= 21) ? cfg.weatherDemo : 0;
+    const uint8_t demoId = (runtimeWxDemo_ >= 2) ? runtimeWxDemo_ : ((cfg.weatherDemo <= 21) ? cfg.weatherDemo : 0);
     uint8_t effWmo = snap.weatherCode;
     bool effDay = snap.weatherIsDay;
     float effWind = snap.weatherWindKmh;
@@ -2176,7 +3018,7 @@ void AppClock::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
     } else {
         snprintf(dateBuf, sizeof(dateBuf), "%02u/%02u %s", static_cast<unsigned>(snap.month),
                  static_cast<unsigned>(snap.day), WEEK_NAMES[snap.weekday % 7]);
-        snprintf(wxLine, sizeof(wxLine), "%s %.0fC", wmoCondEn(effWmo), effTemp);
+        snprintf(wxLine, sizeof(wxLine), "%s %.0fC", wmoCondEn(effWmo, effDay), effTemp);
         snprintf(envBuf, sizeof(envBuf), "%u%% BFT%u", static_cast<unsigned>(effHum), static_cast<unsigned>(effBft));
     }
     const float roomT = snap.ahtOk ? snap.tempC : 24.6f;
@@ -2241,153 +3083,297 @@ void AppClock::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         ? (static_cast<float>(nowMs - wormDialStartMs_) / 260.0f) : 1.0f;
 
     if (dial == 0) {
-        // #FW-29 / #FW-31 Direction A1: Swiss Brutalist Split Poster (100% Montserrat family + rolling seconds!)
-        LoneTrailKit::drawSwissPosterRail(gfx, 0, 0, 64, 63, "01", "CHRONO", true);
-        // Punched black bottom weather/status card inside poster rail
-        gfx.fillRect(4, 43, 56, 16, false);
-        char cardTemp[16];
-        if (hasWx || demoId >= 2) {
-            // Crisp mini sun/cloud icon on left + real temperature/condition
-            const int icx = 12, icy = 51;
-            gfx.fillCircle(icx, icy, 3, true);
-            gfx.drawLine(icx - 5, icy, icx + 5, icy, true);
-            gfx.drawLine(icx, icy - 5, icx, icy + 5, true);
-            snprintf(cardTemp, sizeof(cardTemp), "%.0fC", static_cast<double>(effTemp));
-            gfx.drawText(20, 47, cardTemp, 1, true);
-            gfx.drawText35(43, 48, (effWmo <= 2) ? "SUN" : (effWmo <= 48 ? "CLD" : "WET"), true, 4);
-        } else {
-            const char* st = snap.ntpSynced ? "NTP OK" : (snap.wifiConnected ? "SYNC.." : "LOCAL");
-            const int sw = gfx.measureTextWidth(st, 1);
-            gfx.drawText(4 + (56 - sw) / 2, 47, st, 1, true);
+        // #FW-43 Arknights/Lone Trail 1/3: High-contrast chamfer badge 01 + L1 datum line +
+        // RH_M48 hero HH:MM + right L3 inverse black-digit mechanical seconds wheel
+        // (4-GRAY shows L1 prev/next peeking seconds for depth-of-field; 1-BIT hides them!)
+        const bool g4 = (cfg.grayMode != 0) && gfx.grayEnabled();
+        // Top datum line (L1) starting cleanly AFTER topMeta (zero stub on left!)
+        char topMeta[40];
+        snprintf(topMeta, sizeof(topMeta), "%02u/%02u %s  %.0fC %s",
+                 static_cast<unsigned>(snap.month), static_cast<unsigned>(snap.day),
+                 WEEK_NAMES[snap.weekday % 7], static_cast<double>(effTemp), wmoCondEn(effWmo, effDay));
+        const int mw = gfx.measureText35Width(topMeta, 4);
+        const int lineX0 = 28 + mw + 4;
+        if (lineX0 < 220) {
+            if (g4) gfx.drawHLineGray(lineX0, 5, 222 - lineX0, GfxCanvas::GRAY_1);
+            else    gfx.drawHLine(lineX0, 5, 222 - lineX0, true);
         }
+        // Chamfered solid badge x=0..22, y=0..10 (right-top corner clipped)
+        for (int by = 0; by <= 10; ++by) {
+            const int maxX = (by < 4) ? (22 - (4 - by)) : 22;
+            if (g4) gfx.drawHLineGray(0, by, maxX + 1, GfxCanvas::GRAY_3);
+            else    gfx.drawHLine(0, by, maxX + 1, true);
+        }
+        if (g4) gfx.drawText35Gray(6, 3, "01", GfxCanvas::GRAY_0, 4);
+        else    gfx.drawText35(6, 3, "01", false, 4);
+        if (g4) gfx.drawText35Gray(28, 3, topMeta, GfxCanvas::GRAY_2, 4);
+        else    gfx.drawText35(28, 3, topMeta, true, 4);
 
-        // Right dark canvas: gigantic HH:MM telemetry roll (RH_M48, Montserrat-SemiBold@48)
-        const int cw0 = LoneTrailKit::measureOflChar(RH_M48, static_cast<char>('0' + curDigits_[0]));
-        const int cw1 = LoneTrailKit::measureOflChar(RH_M48, static_cast<char>('0' + curDigits_[1]));
-        const int cw2 = LoneTrailKit::measureOflChar(RH_M48, static_cast<char>('0' + curDigits_[2]));
-        const int cwColon = LoneTrailKit::measureOflChar(RH_M48, ':');
-        int rx = 68;
-        drawRollDigit(RH_M48, 0, rx, 2, +1, true); rx += cw0;
-        drawRollDigit(RH_M48, 1, rx, 2, +1, true); rx += cw1;
-        LoneTrailKit::drawOflText(gfx, RH_M48, ":", rx, 2, true); rx += cwColon;
-        drawRollDigit(RH_M48, 2, rx, 2, +1, true); rx += cw2;
-        drawRollDigit(RH_M48, 3, rx, 2, +1, true);
-
-        // #FW-33B: unify 3-dot Worm indicator at y=5 across RL-01/RL-02/RL-03 (zero vertical hop!)
+        // Top-right 3-dot Worm indicator aligned at y=5 across all 3 dials
         LoneTrailKit::drawWormDots(gfx, 248, 5, 3, static_cast<int>(wormFromDial_), static_cast<int>(dial), dialWormP, 9, 1, 3, true);
 
-        // #FW-31 / #FW-33B: solid inverse seconds badge using SAME-FAMILY Montserrat RH_M28
-        // shifted down to y=10..32 (3px black moat below y=4..6 Worm dots!), rolling clipped to y=11..31.
-        // Max 2-digit RH_M28 width: "00" = 38px (ink 35px), "48" = 37px -> centered in 42x23 badge at x=210..251.
-        constexpr int secBx = 210, secBy = 10, secBw = 42, secBh = 23;
-        gfx.fillRect(secBx, secBy, secBw, secBh, true);
-        const int sAdv0 = LoneTrailKit::measureOflChar(RH_M28, static_cast<char>('0' + curDigits_[4]));
-        const int sAdv1 = LoneTrailKit::measureOflChar(RH_M28, static_cast<char>('0' + curDigits_[5]));
-        const int secTotW = sAdv0 + sAdv1;
-        const int sx0 = secBx + (secBw - secTotW) / 2;
-        const int sy = secBy + (secBh - static_cast<int>(RH_M28.asc)) / 2;
-        drawRollDigit(RH_M28, 4, sx0, sy, +1, false, false, secBy + 1, secBy + secBh - 2);
-        drawRollDigit(RH_M28, 5, sx0 + sAdv0, sy, +1, false, false, secBy + 1, secBy + secBh - 2);
-        // 2px black moat below badge (y=33..34), label at y=35..39, 2px black moat above bar (y=40..41).
-        LoneTrailKit::drawMicro35Centered(gfx, secBx + secBw / 2, 35, mode12h ? ampm : "SEC", true);
-
-        // Brutalist minute progress bar (25% Bayer dither + solid bar + 2px cursor)
-        const float secFrac = static_cast<float>(snap.second) / 60.0f;
-        LoneTrailKit::drawSwissProgressBar(gfx, 69, 42, 182, 6, secFrac, true);
-
-        // Unboxed bottom telemetry footer (real AHT20 + RTC + live status square / netSyncing orbit)
-        char footL[40];
-        if (snap.ahtOk) {
-            snprintf(footL, sizeof(footL), "IN %.1fC  RH %u%%", static_cast<double>(roomT), static_cast<unsigned>(roomH));
-        } else {
-            snprintf(footL, sizeof(footL), "IN --.-C  RH --%%");
-        }
-        gfx.drawText35(69, 54, footL, true, 4);
-        char dateShort[20];
-        snprintf(dateShort, sizeof(dateShort), "%s %02u/%02u", WEEK_NAMES[snap.weekday % 7],
-                 static_cast<unsigned>(snap.month), static_cast<unsigned>(snap.day));
-        const int dw = gfx.measureText35Width(dateShort, 4);
-        gfx.drawText35(239 - dw, 54, dateShort, true, 4);
-        if (snap.netSyncing) {
-            LoneTrailKit::drawDualOrbitScan(gfx, 246, 56, fmodf(nowMs * 0.0012f, 1.0f), 0.11f);
-        } else if (snap.wifiConnected) {
-            gfx.fillRect(243, 53, 6, 6, true);
-        } else {
-            gfx.drawRect(243, 53, 6, 6, true);
-        }
-    } else if (dial == 1) {
-        // #FW-29 Direction A RL-02: compact Swiss poster rail + RH_M48 + day Bayer progress
-        LoneTrailKit::drawSwissPosterRail(gfx, 0, 0, 62, 63, "01", "RL-02", true);
-        gfx.fillRect(4, 44, 54, 15, false);
-        LoneTrailKit::drawRhineInfinityLogo(gfx, 31, 51, 0.34f, 1.0f, true, false, true);
-        LoneTrailKit::drawInvertedBadge(gfx, 70, 2, 108, 9, "CHRONO / INTERNAL", nullptr, false);
-        LoneTrailKit::drawWormDots(gfx, 248, 5, 3, static_cast<int>(wormFromDial_), static_cast<int>(dial), dialWormP, 9, 1, 3, true);
+        // Center-left oversized Montserrat RH_M48 HH:MM with Swiss negative space
         const int cw0 = LoneTrailKit::measureOflChar(RH_M48, static_cast<char>('0' + curDigits_[0]));
         const int cw1 = LoneTrailKit::measureOflChar(RH_M48, static_cast<char>('0' + curDigits_[1]));
         const int cw2 = LoneTrailKit::measureOflChar(RH_M48, static_cast<char>('0' + curDigits_[2]));
         const int cw3 = LoneTrailKit::measureOflChar(RH_M48, static_cast<char>('0' + curDigits_[3]));
         const int cwColon = LoneTrailKit::measureOflChar(RH_M48, ':');
-        const int mw = cw0 + cw1 + cwColon + cw2 + cw3;
-        int rx = 70;
-        drawRollDigit(RH_M48, 0, rx, 13, +1, true); rx += cw0;
-        drawRollDigit(RH_M48, 1, rx, 13, +1, true); rx += cw1;
-        LoneTrailKit::drawOflText(gfx, RH_M48, ":", rx, 13, true); rx += cwColon;
-        drawRollDigit(RH_M48, 2, rx, 13, +1, true); rx += cw2;
-        drawRollDigit(RH_M48, 3, rx, 13, +1, true);
-        int slx = 70 + mw + 5;
-        if (slx > 218) slx = 218;
-        const int sw0 = LoneTrailKit::measureOflChar(RH_JB22, static_cast<char>('0' + curDigits_[4]));
-        drawRollDigit(RH_JB22, 4, slx + 4, 28, +1, true);
-        drawRollDigit(RH_JB22, 5, slx + 4 + sw0, 28, +1, true);
-        if (mode12h) {
-            const int pw = gfx.measureTextWidth(ampm, 1);
-            gfx.drawText(249 - pw, 15, ampm, 1, true);
+        int rx = 6;
+        drawRollDigit(RH_M48, 0, rx, 14, +1, true); rx += cw0;
+        drawRollDigit(RH_M48, 1, rx, 14, +1, true); rx += cw1;
+        LoneTrailKit::drawOflText(gfx, RH_M48, ":", rx, 14, true); rx += cwColon;
+        drawRollDigit(RH_M48, 2, rx, 14, +1, true); rx += cw2;
+        drawRollDigit(RH_M48, 3, rx, 14, +1, true);
+        agingDigitRect_ = { static_cast<int16_t>(rx), static_cast<int16_t>(14),
+                            static_cast<int16_t>(rx + cw3), static_cast<int16_t>(14 + RH_M48.asc) };
+
+        // Bottom left subtle L2 telemetry footer
+        char footL[36];
+        if (snap.ahtOk) snprintf(footL, sizeof(footL), "IN %.1fC  RH %u%%", static_cast<double>(roomT), static_cast<unsigned>(roomH));
+        else snprintf(footL, sizeof(footL), "IN --.-C  RH --%%");
+        if (g4) {
+            gfx.drawText35Gray(7, 56, footL, GfxCanvas::GRAY_2, 4);
+            if (mode12h) gfx.drawText35Gray(162, 56, ampm, GfxCanvas::GRAY_2, 4);
+            gfx.drawHLineGray(7, 52, 184, GfxCanvas::GRAY_1);
+        } else {
+            gfx.drawText35(7, 56, footL, true, 4);
+            if (mode12h) gfx.drawText35(162, 56, ampm, true, 4);
+            gfx.drawHLine(7, 52, 184, true);
         }
-        const float dayFrac = static_cast<float>(snap.hour * 60u + snap.minute) / 1440.0f;
-        LoneTrailKit::drawSwissProgressBar(gfx, 70, 48, 179, 4, dayFrac, true);
-        gfx.drawTextMixClipped(70, 53, 108, dateBuf, true);
-        const char* brand = "RHINE LAB";
-        const int bw = gfx.measureTextWidth(brand, 1);
-        gfx.drawText(249 - bw, 54, brand, 1, true);
-    } else {
-        // #FW-29 Direction A RL-03: dual climate dossier with Swiss inverse chips + Bayer bars
-        LoneTrailKit::drawInvertedBadge(gfx, 0, 0, 68, 11, "CLIMATE 03", nullptr, true);
-        // #FW-30 [修-05] / #FW-31 [修-02]: 3 clock dials -> count=3 (left outer edge 246-20-3=223; hatch ends 206 -> 17px gap!)
-        LoneTrailKit::drawDiagHatch45(gfx, 70, 0, 136, 11, 6, 2, true);
+        // Subtle 1px minute sweep accent along y=52
+        const int sweepW = max(1, static_cast<int>(lroundf(184.0f * (static_cast<float>(snap.second) / 60.0f))));
+        if (g4) gfx.drawHLineGray(7, 52, sweepW, GfxCanvas::GRAY_3);
+
+        // Right mechanical seconds drum (x=198..251): center active L3 solid inverse badge (y=24..48)
+        constexpr int secBx = 198, secBy = 24, secBw = 53, secBh = 25;
+        if (g4) {
+            // 4-GRAY depth-of-field peeking previous/next seconds in L1!
+            char sPrev[4], sNext[4];
+            snprintf(sPrev, sizeof(sPrev), "%02u", static_cast<unsigned>((snap.second + 59) % 60));
+            snprintf(sNext, sizeof(sNext), "%02u", static_cast<unsigned>((snap.second + 1) % 60));
+            const int pw = LoneTrailKit::measureOflText(RH_M28, sPrev);
+            const int nw = LoneTrailKit::measureOflText(RH_M28, sNext);
+            uint8_t tmp[GfxCanvas::BANDS][GfxCanvas::W]{};
+            GfxCanvas sg(tmp);
+            LoneTrailKit::drawOflText(sg, RH_M28, sPrev, secBx + (secBw - pw) / 2, 13, true);
+            for (int py = 14; py <= 21; ++py)
+                for (int px = secBx; px < secBx + secBw; ++px)
+                    if (sg.getPixel(px, py)) gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
+            sg.clear(false);
+            LoneTrailKit::drawOflText(sg, RH_M28, sNext, secBx + (secBw - nw) / 2, 49, true);
+            for (int py = 51; py <= 58; ++py)
+                for (int px = secBx; px < secBx + secBw; ++px)
+                    if (sg.getPixel(px, py)) gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
+        }
+        // Center active solid L3 inverse badge with black cutout rolling RH_M28 seconds
+        if (g4) gfx.fillRectGray(secBx, secBy, secBw, secBh, GfxCanvas::GRAY_3);
+        else    gfx.fillRect(secBx, secBy, secBw, secBh, true);
+        const int sAdv0 = LoneTrailKit::measureOflChar(RH_M28, static_cast<char>('0' + curDigits_[4]));
+        const int sAdv1 = LoneTrailKit::measureOflChar(RH_M28, static_cast<char>('0' + curDigits_[5]));
+        const int sx0 = secBx + (secBw - (sAdv0 + sAdv1)) / 2;
+        const int sy = secBy + (secBh - static_cast<int>(RH_M28.asc)) / 2;
+        drawRollDigit(RH_M28, 4, sx0, sy, +1, false, false, secBy + 1, secBy + secBh - 2);
+        drawRollDigit(RH_M28, 5, sx0 + sAdv0, sy, +1, false, false, secBy + 1, secBy + secBh - 2);
+        if (!g4) {
+            // 1-BIT clean label under solid badge (NO peeking ghost seconds!)
+            LoneTrailKit::drawMicro35Centered(gfx, secBx + secBw / 2, 54, mode12h ? ampm : "SEC", true);
+        }
+    } else if (dial == 1) {
+        // #FW-43 Arknights/Lone Trail 2/3: REAL NASA 3D Earth Space Horizon (PSRAM LUT + 1-2Hz cache)
+        const bool g4 = (cfg.grayMode != 0) && gfx.grayEnabled();
+        const float hour24 = static_cast<float>(snap.hour) + static_cast<float>(snap.minute) / 60.0f + static_cast<float>(snap.second) / 3600.0f;
+        const float viewLon = EarthHorizonRenderer::lonForTzOffsetSec(cfg.tzOffsetSec);
+        gEarthHorizon.renderBackdrop(gfx, hour24, nowMs, g4, viewLon);
+
+        // Gliding L3 orbital satellite dot high in deep space
+        const float satP = fmodf(static_cast<float>(nowMs) * 0.000018f, 1.0f);
+        const int satX = 128 + static_cast<int>(lroundf(satP * 112.0f));
+        const int satY = 12 - static_cast<int>(lroundf(sinf(satP * 3.14159f) * 5.0f));
+        if (satX >= 120 && satX < GfxCanvas::W - 2 && satY >= 3 && satY < 16) {
+            if (g4) {
+                gfx.setPixelGray(satX, satY, GfxCanvas::GRAY_3);
+                gfx.setPixelGray(satX - 1, satY, GfxCanvas::GRAY_1);
+                gfx.setPixelGray(satX + 1, satY, GfxCanvas::GRAY_1);
+            } else {
+                gfx.setPixel(satX, satY, true);
+            }
+        }
+
+        // Top-right 3-dot Worm indicator aligned at y=5
         LoneTrailKit::drawWormDots(gfx, 248, 5, 3, static_cast<int>(wormFromDial_), static_cast<int>(dial), dialWormP, 9, 1, 3, true);
-        const int cw0 = LoneTrailKit::measureOflChar(RH_M30, static_cast<char>('0' + curDigits_[0]));
-        const int cw1 = LoneTrailKit::measureOflChar(RH_M30, static_cast<char>('0' + curDigits_[1]));
-        const int cw2 = LoneTrailKit::measureOflChar(RH_M30, static_cast<char>('0' + curDigits_[2]));
-        const int cwColon = LoneTrailKit::measureOflChar(RH_M30, ':');
-        int rx = 4;
-        drawRollDigit(RH_M30, 0, rx, 16, +1, true); rx += cw0;
-        drawRollDigit(RH_M30, 1, rx, 16, +1, true); rx += cw1;
-        LoneTrailKit::drawOflText(gfx, RH_M30, ":", rx, 16, true); rx += cwColon;
-        drawRollDigit(RH_M30, 2, rx, 16, +1, true); rx += cw2;
-        drawRollDigit(RH_M30, 3, rx, 16, +1, true);
-        gfx.drawTextMixClipped(4, 49, 98, dateBuf, true);
-        gfx.fillRect(106, 15, 2, 46, true);
-        char buf[32];
-        LoneTrailKit::drawInvertedBadge(gfx, 114, 16, 26, 10, "EXT", nullptr, true);
-        gfx.drawTextMixClipped(145, 16, 54, wxLine, true);
-        snprintf(buf, sizeof(buf), "%u%%", static_cast<unsigned>(effHum));
-        gfx.drawText(224, 18, buf, 1, true);
-        LoneTrailKit::drawSwissProgressBar(gfx, 114, 28, 135, 3, static_cast<float>(effHum) / 100.0f, false);
-        LoneTrailKit::drawInvertedBadge(gfx, 114, 34, 26, 10, "INT", nullptr, true);
-        if (zh) snprintf(buf, sizeof(buf), "%.1f°", roomT);
-        else snprintf(buf, sizeof(buf), "%.1fC", roomT);
-        gfx.drawTextMixClipped(145, 34, 54, buf, true);
-        snprintf(buf, sizeof(buf), "%u%%", static_cast<unsigned>(roomH));
-        gfx.drawText(224, 36, buf, 1, true);
-        LoneTrailKit::drawSwissProgressBar(gfx, 114, 46, 135, 3, static_cast<float>(roomH) / 100.0f, false);
-        LoneTrailKit::drawInvertedBadgeMix(gfx, 114, 52, 135, 10, "+ ARCHIVE · SYNC", true);
+
+        // Razor-sharp pure-space UI clock in top-left (NO dithering on text!)
+        const int timeW = LoneTrailKit::measureOflText(RH_M30, hm);
+        const int m2W = LoneTrailKit::measureOflChar(RH_M30, hm[4]);
+        drawOflGrayClock(gfx, RH_M30, hm, 4, 2, GfxCanvas::GRAY_3);
+        agingDigitRect_ = { static_cast<int16_t>(4 + timeW - m2W), static_cast<int16_t>(2),
+                            static_cast<int16_t>(4 + timeW), static_cast<int16_t>(2 + RH_M30.asc) };
+        drawOflGrayClock(gfx, RH_JB15, ss, 4 + timeW + 3, 13, GfxCanvas::GRAY_2);
+        char phaseWx[32];
+        snprintf(phaseWx, sizeof(phaseWx), "%s  %s %.0fC",
+                 EarthHorizonRenderer::phaseTagForHour(hour24),
+                 wmoCondEn(effWmo, effDay), static_cast<double>(effTemp));
+        if (g4) {
+            gfx.drawHLineGray(5, 31, 12, GfxCanvas::GRAY_2);
+            gfx.drawText35Gray(21, 29, phaseWx, GfxCanvas::GRAY_2, 4);
+        } else {
+            gfx.drawHLine(5, 31, 12, true);
+            gfx.drawText35(21, 29, phaseWx, true, 4);
+        }
+    } else {
+        // #FW-43 Arknights/Lone Trail 3/3: Slanted matte L1 left panel + right pure-black desk dashboard
+        const bool g4 = (cfg.grayMode != 0) && gfx.grayEnabled();
+        bool pcConn = false;
+        uint8_t cpuPct = 0, gpuPct = 0, gpuTempC = 0, sparkN = 0;
+        uint8_t cpuSpark[32]{}, gpuSpark[32]{};
+        if (pcDashGetter_) pcDashGetter_(nowMs, pcConn, cpuPct, gpuPct, gpuTempC, cpuSpark, gpuSpark, sparkN);
+        const bool hasMedia = snap.mediaValid && snap.mediaTitle[0] != '\0';
+
+        // Left slanted L1 matte panel (x=0..108 top slanting to x=0..95 bottom)
+        for (int py = 0; py < GfxCanvas::H; ++py) {
+            const int edgeX = 108 - (py * 13) / GfxCanvas::H;
+            if (g4) {
+                gfx.drawHLineGray(0, py, edgeX, GfxCanvas::GRAY_1);
+            } else {
+                if (py == 0 || py == GfxCanvas::H - 1) gfx.drawHLine(0, py, edgeX, true);
+                else { gfx.setPixel(0, py, true); gfx.setPixel(edgeX - 1, py, true); }
+            }
+        }
+        // Inside left panel: crisp HH:MM + SS + date/wx with clean vertical moats
+        const int hmW3 = LoneTrailKit::measureOflText(RH_M30, hm);
+        const int m2W3 = LoneTrailKit::measureOflChar(RH_M30, hm[4]);
+        drawOflGrayClock(gfx, RH_M30, hm, 5, 6, GfxCanvas::GRAY_3);
+        agingDigitRect_ = { static_cast<int16_t>(5 + hmW3 - m2W3), static_cast<int16_t>(6),
+                            static_cast<int16_t>(5 + hmW3), static_cast<int16_t>(6 + RH_M30.asc) };
+        drawOflGrayClock(gfx, RH_JB15, ss, 6, 36, GfxCanvas::GRAY_2);
+        char leftSub[28];
+        snprintf(leftSub, sizeof(leftSub), "%02u/%02u  %.0fC %s",
+                 static_cast<unsigned>(snap.month), static_cast<unsigned>(snap.day),
+                 static_cast<double>(effTemp), wmoCondEn(effWmo, effDay));
+        if (g4) gfx.drawText35Gray(6, 53, leftSub, GfxCanvas::GRAY_2, 4);
+        else    gfx.drawText35(6, 53, leftSub, true, 4);
+
+        // Top-right 3-dot Worm indicator aligned at y=5
+        LoneTrailKit::drawWormDots(gfx, 248, 5, 3, static_cast<int>(wormFromDial_), static_cast<int>(dial), dialWormP, 9, 1, 3, true);
+
+        auto drawTag = [&](int tx, int ty, int tw, const char* txt) {
+            if (g4) {
+                gfx.fillRectGray(tx, ty, tw, 10, GfxCanvas::GRAY_3);
+                const int lw = gfx.measureText35Width(txt, 4);
+                gfx.drawText35Gray(tx + (tw - lw) / 2, ty + 3, txt, GfxCanvas::GRAY_0, 4);
+            } else {
+                gfx.fillRect(tx, ty, tw, 10, true);
+                const int lw = gfx.measureText35Width(txt, 4);
+                gfx.drawText35(tx + (tw - lw) / 2, ty + 3, txt, false, 4);
+            }
+        };
+
+        // #FW-44: Top row (hasMedia) and Bottom row (pcConn) are 100% DECOUPLED!
+        if (hasMedia) {
+            drawTag(115, 12, 24, snap.mediaPlaying ? "PLAY" : "PAUS");
+            drawClockMarqueeMix(gfx, 143, 12, 106, snap.mediaTitle, nowMs, GfxCanvas::GRAY_3);
+            const float pf = (snap.mediaDurSec > 0) ? constrain(static_cast<float>(snap.mediaPosSec) / static_cast<float>(snap.mediaDurSec), 0.0f, 1.0f) : 0.35f;
+            const int px0 = 115, pyBar = 26, pw = 133;
+            if (g4) {
+                gfx.drawHLineGray(px0, pyBar, pw, GfxCanvas::GRAY_1);
+                gfx.fillRectGray(px0, pyBar - 1, max(2, static_cast<int>(lroundf(pw * pf))), 3, GfxCanvas::GRAY_3);
+            } else {
+                gfx.drawHLine(px0, pyBar, pw, true);
+                gfx.fillRect(px0, pyBar - 1, max(2, static_cast<int>(lroundf(pw * pf))), 2, true);
+            }
+        } else {
+            char inNum[12], rhBuf[12];
+            if (snap.ahtOk) snprintf(inNum, sizeof(inNum), "%.1fC", static_cast<double>(roomT));
+            else snprintf(inNum, sizeof(inNum), "--.-C");
+            snprintf(rhBuf, sizeof(rhBuf), "%u%%", static_cast<unsigned>(roomH));
+            const char* comfort = (!snap.ahtOk) ? "LOCAL" : (roomH < 35 ? "DRY" : (roomH > 68 ? "HUMID" : "COMFORT"));
+            drawTag(114, 13, 18, "IN");
+            if (g4) {
+                gfx.drawTextGray(136, 11, inNum, 2, GfxCanvas::GRAY_3);
+                gfx.drawText35Gray(203, 11, rhBuf, GfxCanvas::GRAY_2, 4);
+                gfx.drawText35Gray(203, 19, comfort, GfxCanvas::GRAY_2, 4);
+            } else {
+                gfx.drawText(136, 11, inNum, 2, true);
+                gfx.drawText35(203, 11, rhBuf, true, 4);
+                gfx.drawText35(203, 19, comfort, true, 4);
+            }
+        }
+
+        // Precision 1px divider between independent top/bottom panels
+        if (g4) gfx.drawHLineGray(111, 31, 138, GfxCanvas::GRAY_1);
+        else    gfx.drawHLine(111, 31, 138, true);
+
+        if (pcConn) {
+            // Dual mini 4-level area waveforms for CPU / GPU (independent of music!)
+            char cb[12], gb[12];
+            snprintf(cb, sizeof(cb), "%u%%", static_cast<unsigned>(cpuPct));
+            snprintf(gb, sizeof(gb), "%u%%", static_cast<unsigned>(gpuPct));
+            drawTag(113, 36, 20, "CPU");
+            drawTag(183, 36, 20, "GPU");
+            if (g4) {
+                gfx.drawTextGray(136, 37, cb, 1, GfxCanvas::GRAY_3);
+                gfx.drawTextGray(206, 37, gb, 1, GfxCanvas::GRAY_3);
+            } else {
+                gfx.drawText(136, 37, cb, 1, true);
+                gfx.drawText(206, 37, gb, 1, true);
+            }
+            drawDashAreaWave(gfx, 113, 59, 64, 11, cpuSpark, sparkN > 1 ? sparkN : 0, false);
+            drawDashAreaWave(gfx, 183, 59, 66, 11, gpuSpark, sparkN > 1 ? sparkN : 0, false);
+        } else {
+            char outNum[12], outTag[18];
+            snprintf(outNum, sizeof(outNum), "%.1fC", static_cast<double>(effTemp));
+            snprintf(outTag, sizeof(outTag), "%s %u%%", wmoCondEn(effWmo, effDay), static_cast<unsigned>(effHum));
+            drawTag(113, 36, 22, "OUT");
+            if (g4) {
+                gfx.drawTextGray(139, 34, outNum, 2, GfxCanvas::GRAY_3);
+                gfx.drawText35Gray(205, 38, outTag, GfxCanvas::GRAY_2, 4);
+            } else {
+                gfx.drawText(139, 34, outNum, 2, true);
+                gfx.drawText35(205, 38, outTag, true, 4);
+            }
+            // Bottom precision temperature-delta caliper bar (-10C .. +40C)
+            const int cx0 = 109, cx1 = 246, cyBar = 55;
+            const int pIn  = cx0 + static_cast<int>(lroundf(constrain((roomT + 10.0f) / 50.0f, 0.0f, 1.0f) * (cx1 - cx0)));
+            const int pOut = cx0 + static_cast<int>(lroundf(constrain((effTemp + 10.0f) / 50.0f, 0.0f, 1.0f) * (cx1 - cx0)));
+            const int pLo = min(pIn, pOut), pHi = max(pIn, pOut);
+            if (g4) {
+                gfx.drawHLineGray(cx0, cyBar - 2, cx1 - cx0, GfxCanvas::GRAY_1);
+                gfx.drawHLineGray(cx0, cyBar + 2, cx1 - cx0, GfxCanvas::GRAY_1);
+                gfx.fillRectGray(pLo, cyBar - 1, max(2, pHi - pLo), 3, GfxCanvas::GRAY_3);
+                gfx.drawVLineGray(pIn, cyBar - 3, 7, GfxCanvas::GRAY_3);
+                gfx.drawVLineGray(pOut, cyBar - 3, 7, GfxCanvas::GRAY_3);
+            } else {
+                gfx.drawHLine(cx0, cyBar, cx1 - cx0, true);
+                gfx.drawVLine(pIn, cyBar - 3, 7, true);
+                gfx.drawVLine(pOut, cyBar - 3, 7, true);
+            }
+        }
     }
 }
 void AppClock::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
     gfx.clear(false);
-    if (cfg.uiTheme == 1) { renderLoneTrail(gfx, snap, cfg, nowMs); return; }
+    // #FW-44: rising-edge PC monitor connect auto-switches Clock -> 3/3 desk dashboard (once per connect!)
+    if (pcDashGetter_) {
+        bool pConn = false; uint8_t dc = 0, dg = 0, dtg = 0, sn = 0; uint8_t cs[32]{}, gs[32]{};
+        pcDashGetter_(nowMs, pConn, dc, dg, dtg, cs, gs, sn);
+        if (pConn && !pcWasConnected_ && pcAutoDashFn_) {
+            pcAutoDashFn_();
+        }
+        pcWasConnected_ = pConn;
+    }
+    agingDigitRect_ = { -1, -1, -1, -1 };
+    if (cfg.uiTheme == 1) {
+        renderLoneTrail(gfx, snap, cfg, nowMs);
+        if (cfg.tubeFxEnabled && cfg.ballastAgingEn && cfg.tubeAgedBallast >= 1 && gfx.grayEnabled() &&
+            agingDigitRect_.x0 >= 0) {
+            VfdTubeFx::applyGrayBallastTwitch(gfx, nowMs, cfg.tubeAgedBallast, -1, nullptr, cfg.ballastAgingFreq,
+                                              agingDigitRect_.x0, agingDigitRect_.y0,
+                                              agingDigitRect_.x1, agingDigitRect_.y1);
+        }
+        return;
+    }
 
-    const uint8_t demoId = (cfg.weatherDemo <= 21) ? cfg.weatherDemo : 0;
+    const uint8_t demoId = (runtimeWxDemo_ >= 2) ? runtimeWxDemo_ : ((cfg.weatherDemo <= 21) ? cfg.weatherDemo : 0);
     const bool fxEnabled = (demoId != 1);
     uint8_t effWmo = snap.weatherCode;
     bool effDay = snap.weatherIsDay;
@@ -2420,7 +3406,7 @@ void AppClock::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
         lastFxWmo_ = effWmo;
     }
     if (fxEnabled && hasWx) {
-        stepWeatherFx(dt, effWmo, effBft, cfg.weatherDemo == 13, nowMs);
+        stepWeatherFx(dt, effWmo, effBft, demoId == 13, nowMs);
     } else {
         wxBlend_ = 1.0f;
     }
@@ -2434,6 +3420,11 @@ void AppClock::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
         const int32_t signedEl = static_cast<int32_t>(nowMs - boltStartMs_);
         if (signedEl >= 0) {
             boltElMs = static_cast<uint32_t>(signedEl);
+            // #FW-44: trigger ONE restrained short EMP (0.45f) right when real thunderstorm bolt strikes!
+            if (boltElMs < 190UL && lastEmpBoltMs_ != boltStartMs_) {
+                lastEmpBoltMs_ = boltStartMs_;
+                if (shortEmpFn_) shortEmpFn_(0.45f);
+            }
             if (boltElMs >= empExpireMs) {
                 boltStartMs_ = 0;
                 empTarget_ = -1;
@@ -2447,10 +3438,11 @@ void AppClock::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
     const bool empActive = (boltStartMs_ != 0 && boltElMs < empWinMs);
     const uint32_t tremorTick = nowMs / 36UL;
 
-    const uint8_t dial = (cfg.clockStyle <= 2) ? cfg.clockStyle : 0; // legacy NVS >2 -> dial 0
+    const uint8_t dial = (cfg.clockStyle <= 3) ? cfg.clockStyle : 0; // #FW-45: M3E 4 dials (0..3)
+    if (dial == 1 && activeDial_ != 1) dial1EnterMs_ = nowMs;
     activeDial_ = dial;
     if (dial != 0) {
-        // FW-13 P1: switching to dial 1/2 clears any loose roof snow chunks from dial 0
+        // FW-13 P1: switching to dial 1/2/3 clears any loose roof snow chunks from dial 0
         for (int i = 0; i < MAX_SNOW_SLIDE; ++i) snowSlides_[i].active = false;
     }
     const bool mode12h = !cfg.clock24h; // FW-12 unified 12H/24H switch for all 3 dials
@@ -2530,6 +3522,10 @@ void AppClock::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
         renderDualClimate(gfx, snap, cfg, effWmo, effDay, effTemp, effHum, effBft,
                           nextD, prog, colonOn, ampm, mode12h, hasWx, fxEnabled,
                           nowMs, shiftX, shiftY);
+    } else if (dial == 3) {
+        renderM3eEarth(gfx, snap, cfg, effWmo, effDay, effTemp, effHum, effBft,
+                       nextD, prog, colonOn, ampm, mode12h, hasWx, fxEnabled,
+                       nowMs, shiftX, shiftY);
     } else {
         renderPsClock(gfx, snap, cfg, effWmo, effDay, effTemp, effHum, effBft,
                       nextD, prog, colonOn, ampm, mode12h, hasWx, fxEnabled,
@@ -2545,10 +3541,21 @@ void AppClock::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
         } else if (dial == 1) {
             gfx.fillRect(222, 9, 17, 13, false);
             LoneTrailKit::drawDualOrbitScan(gfx, 230, 15, ip, 0.16f);
+        } else if (dial == 3) {
+            gfx.fillRect(231, 10, 16, 13, false);
+            LoneTrailKit::drawDualOrbitScan(gfx, 239, 16, ip, 0.13f);
         } else {
             gfx.fillRect(231, 11, 16, 13, false);
             LoneTrailKit::drawDualOrbitScan(gfx, 239, 17, ip, 0.13f);
         }
+    }
+
+    // #FW-41 / #FW-43 / #FW-44: Steady-state isolated single-digit aging twitch (OUTSIDE digitRect = 0 px diff!)
+    if (tubeFxOn && cfg.ballastAgingEn && cfg.tubeAgedBallast >= 1 && gfx.grayEnabled() && !empActive &&
+        agingDigitRect_.x0 >= 0) {
+        VfdTubeFx::applyGrayBallastTwitch(gfx, nowMs, cfg.tubeAgedBallast, -1, nullptr, cfg.ballastAgingFreq,
+                                          agingDigitRect_.x0, agingDigitRect_.y0,
+                                          agingDigitRect_.x1, agingDigitRect_.y1);
     }
 }
 
@@ -2605,9 +3612,10 @@ uint8_t AppClock::getWakeZones(const SensorSnapshot& snap, const DeviceSettings&
         ++n;
     };
 
-    const uint8_t dial = (cfg.clockStyle <= 2) ? cfg.clockStyle : 0; // legacy NVS >2 -> dial 0
+    const uint8_t dial = (cfg.clockStyle <= 3) ? cfg.clockStyle : 0; // #FW-45: M3E 0..3, Rhine clamps below
     if (cfg.uiTheme == 1) {
-        if (dial == 0) {
+        const uint8_t rDial = (dial <= 2) ? dial : 0;
+        if (rDial == 0) {
             add(2, 1, 80, 12, 5, 24, WZ_FAST, 0);      // weather stamp
             add(198, 2, 50, 9, 10, 32, WZ_NO_JITTER, 0); // RA text
             add(46, 17, 112, 34, 16, 48, 0, 1);        // hero
@@ -2615,7 +3623,7 @@ uint8_t AppClock::getWakeZones(const SensorSnapshot& snap, const DeviceSettings&
             add(2, 53, 58, 10, 56, 82, 0, 3);          // date
             add(74, 52, 116, 11, 64, 90, WZ_NO_JITTER, 3); // vernier rail
             add(204, 53, 44, 10, 72, 96, 0, 3);        // env
-        } else if (dial == 1) {
+        } else if (rDial == 1) {
             add(3, 3, 18, 42, 6, 30, 0, 0);            // vertical stamp bar
             add(8, 49, 10, 9, 12, 36, 0, 0);           // star
             add(94, 1, 66, 6, 12, 32, WZ_NO_JITTER, 1); // AD ASTRA
@@ -2644,48 +3652,32 @@ uint8_t AppClock::getWakeZones(const SensorSnapshot& snap, const DeviceSettings&
     };
 
     // ------------------------------------------------------------------
-    // FW-12 Dial 1: GIANT MINIMAL centered HH:MM:SS (centered layout boxes)
+    // #FW-40 Dial 1: Scheme 1 (left h=56 HH:MM + mid vertical date + right r=25 ring)
     // ------------------------------------------------------------------
     if (dial == 1) {
-        GiantLayout G;
-        buildGiantLayout(wkD, shiftX, shiftY, G);
-        add(6 + shiftX, 2 + shiftY, 240, 52, 4, 26, WZ_SPARSE_SPARK, 2); // sparse far weather layer
-        for (int d = 0; d < 4; ++d) {
-            const uint8_t grp = static_cast<uint8_t>(3 + d);
-            add(G.boxX[d], G.y, G.boxW[d], 23, static_cast<uint8_t>(18 + d * 7),
-                static_cast<uint8_t>(48 + d * 10), 0, grp);
-            add(G.boxX[d], G.y + 23, G.boxW[d], 23, static_cast<uint8_t>(22 + d * 7),
-                static_cast<uint8_t>(54 + d * 10), 0, grp);
-        }
-        add(G.colonX, G.y, G.colonW, 46, 34, 64, WZ_NO_JITTER, 7);
-        add(G.secX - 2, G.secY, G.timeEnd + 10 + G.secW[0] + M3eKit::heroMetrics(20).gap + G.secW[1] - G.secX + 4, 20,
-            46, 82, 0, 7);
-        add(4 + shiftX, 56 + shiftY, 245, 6, 56, 96, WZ_STUBBORN | WZ_NO_JITTER, 8);
+        add(4 + shiftX, 3 + shiftY, 146, 56, 12, 48, 0, 1);
+        add(154 + shiftX, 10 + shiftY, 39, 42, 26, 62, WZ_NO_JITTER, 2);
+        add(195 + shiftX, 3 + shiftY, 56, 56, 38, 86, 0, 3);
         return n;
     }
 
     // ------------------------------------------------------------------
-    // FW-12 Dial 2: DUAL CLIMATE (left 36px time + SS pill + date; right 2 cards)
+    // #FW-45 Dial 3: M3E 4/4 Live Geostationary Earth
+    // ------------------------------------------------------------------
+    if (dial == 3) {
+        add(4 + shiftX, 3 + shiftY, 92, 23, 8, 42, 0, 1);
+        add(4 + shiftX, 28 + shiftY, 86, 13, 18, 54, WZ_NO_JITTER, 2);
+        add(100 + shiftX, 18 + shiftY, 152, 44, 24, 88, 0, 3);
+        return n;
+    }
+
+    // ------------------------------------------------------------------
+    // #FW-40 Dial 2: 3-tile M3E Bento (left main card + right IN/OUT cards)
     // ------------------------------------------------------------------
     if (dial == 2) {
-        const int h36 = 36;
-        const int gap36 = M3eKit::heroMetrics(h36).gap;
-        const int ty = 2 + shiftY;
-        int x = 4 + shiftX;
-        int colonX = 0;
-        add(2 + shiftX, 1 + shiftY, 120, 56, 4, 24, WZ_SPARSE_SPARK, 1); // gentle weather layer / left block
-        for (int d = 0; d < 4; ++d) {
-            if (d == 2) { colonX = x; x += M3eKit::heroAdvance(':', h36) + gap36; }
-            const int w = M3eKit::heroAdvance(static_cast<char>('0' + wkD[d]), h36);
-            add(x, ty, w, h36, static_cast<uint8_t>(14 + d * 7), static_cast<uint8_t>(44 + d * 9), 0, static_cast<uint8_t>(2 + d));
-            x += w + gap36;
-        }
-        add(colonX, ty, M3eKit::heroAdvance(':', h36), h36, 34, 64, WZ_NO_JITTER, 6); // colon (between d1 and d2)
-        add(4 + shiftX, 40 + shiftY, 30, 14, 40, 74, 0, 7);       // SS capsule
-        add(34 + shiftX, 40 + shiftY, 86, 14, 46, 80, 0, 7);      // date line
-        add(123 + shiftX, 1 + shiftY, 128, 27, 26, 56, 0, 8);     // outdoor card
-        add(123 + shiftX, 29 + shiftY, 128, 27, 42, 82, 0, 8);    // indoor card
-        add(4 + shiftX, 56 + shiftY, 245, 6, 56, 96, WZ_STUBBORN | WZ_NO_JITTER, 9);
+        add(2 + shiftX, 2 + shiftY, 125, 59, 10, 48, 0, 1);
+        add(131 + shiftX, 2 + shiftY, 120, 28, 24, 64, 0, 2);
+        add(131 + shiftX, 33 + shiftY, 120, 28, 38, 82, 0, 3);
         return n;
     }
 

@@ -19,7 +19,9 @@ private:
     // FW-05 V4.0 M3E hardware telemetry pages
     void renderM3eSysPage(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs);
     void renderM3eRadarPage(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg);
-    // FW-21 Rhine theme 2-page scientific diagnostics/radar renderer
+    // FW-35: shared 4-level BAM hardware grayscale calibration & A/B compare page (page_ == 2)
+    void renderGrayCalPage(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs);
+    // FW-21 Rhine theme 3-page scientific diagnostics/radar/gray-cal renderer
     void renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs);
     void renderSocStorageThermal(GfxCanvas& gfx, const SensorSnapshot& snap, uint32_t nowMs);
     void renderSdBlackBox(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg);

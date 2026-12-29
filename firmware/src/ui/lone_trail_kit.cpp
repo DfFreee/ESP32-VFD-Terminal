@@ -1186,6 +1186,15 @@ void LoneTrailKit::drawDiagHatch45(GfxCanvas& gfx, int x, int y, int w, int h,
     const int y0 = clampI(y, 0, GfxCanvas::H);
     const int x1 = clampI(x + w, 0, GfxCanvas::W);
     const int y1 = clampI(y + h, 0, GfxCanvas::H);
+    if (gfx.grayEnabled() && on) {
+        // FW-36: industrial 45° diagonal hatch steps down to subtle L1 (33%) when 4-level gray is active
+        for (int py = y0; py < y1; ++py) {
+            for (int px = x0; px < x1; ++px) {
+                if (((px + py) % pitch) < thick) gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
+            }
+        }
+        return;
+    }
     for (int py = y0; py < y1; ++py) {
         for (int px = x0; px < x1; ++px) {
             if (((px + py) % pitch) < thick) gfx.setPixel(px, py, on);
@@ -1199,6 +1208,11 @@ void LoneTrailKit::drawBayer25Rect(GfxCanvas& gfx, int x, int y, int w, int h, b
     const int y0 = clampI(y, 0, GfxCanvas::H);
     const int x1 = clampI(x + w, 0, GfxCanvas::W);
     const int y1 = clampI(y + h, 0, GfxCanvas::H);
+    if (gfx.grayEnabled() && on) {
+        // FW-36: replace noisy 25% Bayer speckle with smooth solid L1 (33%) phosphor fill
+        gfx.fillRectGray(x0, y0, x1 - x0, y1 - y0, GfxCanvas::GRAY_1);
+        return;
+    }
     for (int py = y0; py < y1; ++py) {
         if ((py & 1) != 0) continue;
         for (int px = x0; px < x1; ++px) {
@@ -1210,6 +1224,11 @@ void LoneTrailKit::drawBayer25Rect(GfxCanvas& gfx, int x, int y, int w, int h, b
 void LoneTrailKit::drawSwissProgressBar(GfxCanvas& gfx, int x, int y, int w, int h,
                                         float ratio, bool showCursor) {
     if (w <= 0 || h <= 0) return;
+    if (gfx.grayEnabled()) {
+        // FW-36: unified 4-level gray Swiss progress bar (L1 track + L2 fill + L3 cursor)
+        gfx.drawSwissProgressBarGray(x, y, w, h, ratio, showCursor);
+        return;
+    }
     if (ratio < 0.0f) ratio = 0.0f;
     if (ratio > 1.0f) ratio = 1.0f;
     const int fillW = static_cast<int>(lroundf(static_cast<float>(w) * ratio));
@@ -1294,13 +1313,18 @@ void LoneTrailKit::drawWormDots(GfxCanvas& gfx, int anchorX, int centerY, int co
     const int totalSpan = (count - 1) * pitch;
     const int xStart = alignRight ? (anchorX - totalSpan - pillHalfW) : (anchorX - totalSpan / 2);
 
+    const bool useGray = gfx.grayEnabled() && on;
+    auto putDot = [&](int px, int py) {
+        if (useGray) gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
+        else         gfx.setPixel(px, py, on);
+    };
     auto drawCrossDot = [&](int cx, int cy) {
-        // 3x3 rounded dot (5 pixels, crisp M3E look on 1-bit VFD; supports inverted on=false)
-        gfx.setPixel(cx, cy - 1, on);
-        gfx.setPixel(cx - 1, cy, on);
-        gfx.setPixel(cx, cy, on);
-        gfx.setPixel(cx + 1, cy, on);
-        gfx.setPixel(cx, cy + 1, on);
+        // 3x3 rounded dot (5 pixels, crisp M3E look; L1 dim when grayMode=1, cutout L0 when on=false)
+        putDot(cx, cy - 1);
+        putDot(cx - 1, cy);
+        putDot(cx, cy);
+        putDot(cx + 1, cy);
+        putDot(cx, cy + 1);
     };
 
     for (int i = 0; i < count; ++i) {
@@ -1310,6 +1334,17 @@ void LoneTrailKit::drawWormDots(GfxCanvas& gfx, int anchorX, int centerY, int co
     auto drawPill = [&](int x0, int x1, int cy) {
         if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
         const int w = x1 - x0 + 1;
+        if (useGray) {
+            // Active pill stays crisp L3 (100%)
+            if (w <= 2) {
+                gfx.drawVLineGray(x0, cy - 1, 3, GfxCanvas::GRAY_3);
+                return;
+            }
+            gfx.drawHLineGray(x0 + 1, cy - 1, w - 2, GfxCanvas::GRAY_3);
+            gfx.drawHLineGray(x0,     cy,     w,     GfxCanvas::GRAY_3);
+            gfx.drawHLineGray(x0 + 1, cy + 1, w - 2, GfxCanvas::GRAY_3);
+            return;
+        }
         if (w <= 2) {
             gfx.drawVLine(x0, cy - 1, 3, on);
             return;

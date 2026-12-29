@@ -7,7 +7,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { createCompanionManager, discoverVfdDevices, searchCitiesOnline } from './companion-manager.mjs';
 
 const __studioDir = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_VFD_HOST = process.env.VFD_HOST || '192.168.137.63';
+const DEFAULT_VFD_HOST = process.env.VFD_HOST || 'vfd.local';
 
 // Only allow private LAN IPv4, localhost, or mDNS .local hostnames to prevent open-proxy abuse.
 const SAFE_HOST_RE =

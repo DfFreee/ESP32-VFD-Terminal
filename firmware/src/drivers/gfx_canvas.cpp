@@ -16,6 +16,7 @@ static constexpr float DEG2RAD = 0.0174532925f;
 
 void GfxCanvas::clear(bool fill) {
     memset(fb_, fill ? 0xFF : 0x00, BANDS * W);
+    if (fbLsb_) memset(*fbLsb_, fill ? 0xFF : 0x00, BANDS * W);
 }
 
 void GfxCanvas::drawHLine(int x, int y, int len, bool on) {
@@ -26,10 +27,16 @@ void GfxCanvas::drawHLine(int x, int y, int len, bool on) {
     const uint8_t mask = static_cast<uint8_t>(0x80u >> (y & 7));
     uint8_t* row = fb_[y >> 3];
     if (on) {
-        for (int cx = x0; cx < x1; ++cx) row[cx] |= mask;
+        for (int cx = x0; cx < x1; ++cx) {
+            row[cx] |= mask;
+            if (fbLsb_) (*fbLsb_)[y >> 3][cx] |= mask;
+        }
     } else {
         const uint8_t inv = static_cast<uint8_t>(~mask);
-        for (int cx = x0; cx < x1; ++cx) row[cx] &= inv;
+        for (int cx = x0; cx < x1; ++cx) {
+            row[cx] &= inv;
+            if (fbLsb_) (*fbLsb_)[y >> 3][cx] &= inv;
+        }
     }
 }
 
@@ -46,18 +53,36 @@ void GfxCanvas::drawVLine(int x, int y, int len, bool on) {
     const uint8_t botMask = static_cast<uint8_t>(0xFFu << (7 - (y1 & 7)));
     if (b0 == b1) {
         const uint8_t m = static_cast<uint8_t>(topMask & botMask);
-        if (on) fb_[b0][x] |= m;
-        else    fb_[b0][x] &= static_cast<uint8_t>(~m);
+        if (on) {
+            fb_[b0][x] |= m;
+            if (fbLsb_) (*fbLsb_)[b0][x] |= m;
+        } else {
+            const uint8_t inv = static_cast<uint8_t>(~m);
+            fb_[b0][x] &= inv;
+            if (fbLsb_) (*fbLsb_)[b0][x] &= inv;
+        }
         return;
     }
     if (on) {
         fb_[b0][x] |= topMask;
-        for (int b = b0 + 1; b < b1; ++b) fb_[b][x] = 0xFFu;
+        if (fbLsb_) (*fbLsb_)[b0][x] |= topMask;
+        for (int b = b0 + 1; b < b1; ++b) {
+            fb_[b][x] = 0xFFu;
+            if (fbLsb_) (*fbLsb_)[b][x] = 0xFFu;
+        }
         fb_[b1][x] |= botMask;
+        if (fbLsb_) (*fbLsb_)[b1][x] |= botMask;
     } else {
-        fb_[b0][x] &= static_cast<uint8_t>(~topMask);
-        for (int b = b0 + 1; b < b1; ++b) fb_[b][x] = 0x00u;
-        fb_[b1][x] &= static_cast<uint8_t>(~botMask);
+        const uint8_t invTop = static_cast<uint8_t>(~topMask);
+        const uint8_t invBot = static_cast<uint8_t>(~botMask);
+        fb_[b0][x] &= invTop;
+        if (fbLsb_) (*fbLsb_)[b0][x] &= invTop;
+        for (int b = b0 + 1; b < b1; ++b) {
+            fb_[b][x] = 0x00u;
+            if (fbLsb_) (*fbLsb_)[b][x] = 0x00u;
+        }
+        fb_[b1][x] &= invBot;
+        if (fbLsb_) (*fbLsb_)[b1][x] &= invBot;
     }
 }
 
@@ -101,24 +126,34 @@ void GfxCanvas::fillRect(int x, int y, int w, int h, bool on) {
     if (b0 == b1) {
         const uint8_t m = static_cast<uint8_t>(topMask & botMask);
         uint8_t* row = fb_[b0] + x0;
-        if (on) { for (int i = 0; i < span; ++i) row[i] |= m; }
-        else    { const uint8_t inv = static_cast<uint8_t>(~m); for (int i = 0; i < span; ++i) row[i] &= inv; }
+        if (on) {
+            for (int i = 0; i < span; ++i) { row[i] |= m; if (fbLsb_) (*fbLsb_)[b0][x0 + i] |= m; }
+        } else {
+            const uint8_t inv = static_cast<uint8_t>(~m);
+            for (int i = 0; i < span; ++i) { row[i] &= inv; if (fbLsb_) (*fbLsb_)[b0][x0 + i] &= inv; }
+        }
         return;
     }
     if (on) {
         uint8_t* rtop = fb_[b0] + x0;
-        for (int i = 0; i < span; ++i) rtop[i] |= topMask;
-        for (int b = b0 + 1; b < b1; ++b) memset(fb_[b] + x0, 0xFF, static_cast<size_t>(span));
+        for (int i = 0; i < span; ++i) { rtop[i] |= topMask; if (fbLsb_) (*fbLsb_)[b0][x0 + i] |= topMask; }
+        for (int b = b0 + 1; b < b1; ++b) {
+            memset(fb_[b] + x0, 0xFF, static_cast<size_t>(span));
+            if (fbLsb_) memset((*fbLsb_)[b] + x0, 0xFF, static_cast<size_t>(span));
+        }
         uint8_t* rbot = fb_[b1] + x0;
-        for (int i = 0; i < span; ++i) rbot[i] |= botMask;
+        for (int i = 0; i < span; ++i) { rbot[i] |= botMask; if (fbLsb_) (*fbLsb_)[b1][x0 + i] |= botMask; }
     } else {
         const uint8_t invTop = static_cast<uint8_t>(~topMask);
         const uint8_t invBot = static_cast<uint8_t>(~botMask);
         uint8_t* rtop = fb_[b0] + x0;
-        for (int i = 0; i < span; ++i) rtop[i] &= invTop;
-        for (int b = b0 + 1; b < b1; ++b) memset(fb_[b] + x0, 0x00, static_cast<size_t>(span));
+        for (int i = 0; i < span; ++i) { rtop[i] &= invTop; if (fbLsb_) (*fbLsb_)[b0][x0 + i] &= invTop; }
+        for (int b = b0 + 1; b < b1; ++b) {
+            memset(fb_[b] + x0, 0x00, static_cast<size_t>(span));
+            if (fbLsb_) memset((*fbLsb_)[b] + x0, 0x00, static_cast<size_t>(span));
+        }
         uint8_t* rbot = fb_[b1] + x0;
-        for (int i = 0; i < span; ++i) rbot[i] &= invBot;
+        for (int i = 0; i < span; ++i) { rbot[i] &= invBot; if (fbLsb_) (*fbLsb_)[b1][x0 + i] &= invBot; }
     }
 }
 
@@ -129,7 +164,7 @@ void GfxCanvas::invertRect(int x, int y, int w, int h) {
     int x1 = x + w; if (x1 > W) x1 = W;
     int y1 = y + h; if (y1 > H) y1 = H;
     if (x0 >= x1 || y0 >= y1) return;
-    // FW-25: band-aligned XOR fast path
+    // FW-25: band-aligned XOR fast path (dual-plane aware for FW-35)
     const int span = x1 - x0;
     const int ye = y1 - 1;
     const int b0 = y0 >> 3;
@@ -139,64 +174,94 @@ void GfxCanvas::invertRect(int x, int y, int w, int h) {
     if (b0 == b1) {
         const uint8_t m = static_cast<uint8_t>(topMask & botMask);
         uint8_t* row = fb_[b0] + x0;
-        for (int i = 0; i < span; ++i) row[i] ^= m;
+        for (int i = 0; i < span; ++i) { row[i] ^= m; if (fbLsb_) (*fbLsb_)[b0][x0 + i] ^= m; }
         return;
     }
     uint8_t* rtop = fb_[b0] + x0;
-    for (int i = 0; i < span; ++i) rtop[i] ^= topMask;
+    for (int i = 0; i < span; ++i) { rtop[i] ^= topMask; if (fbLsb_) (*fbLsb_)[b0][x0 + i] ^= topMask; }
     for (int b = b0 + 1; b < b1; ++b) {
         uint8_t* row = fb_[b] + x0;
-        for (int i = 0; i < span; ++i) row[i] ^= 0xFFu;
+        for (int i = 0; i < span; ++i) { row[i] ^= 0xFFu; if (fbLsb_) (*fbLsb_)[b][x0 + i] ^= 0xFFu; }
     }
     uint8_t* rbot = fb_[b1] + x0;
-    for (int i = 0; i < span; ++i) rbot[i] ^= botMask;
+    for (int i = 0; i < span; ++i) { rbot[i] ^= botMask; if (fbLsb_) (*fbLsb_)[b1][x0 + i] ^= botMask; }
+}
+
+static inline int trueRoundInset(int row, int h, int r) {
+    if (r <= 0) return 0;
+    float dy = 0.0f;
+    if (row < r) dy = static_cast<float>(r) - (static_cast<float>(row) + 0.5f);
+    else if (row >= h - r) dy = (static_cast<float>(row) + 0.5f) - static_cast<float>(h - r);
+    else return 0;
+    if (dy <= 0.0f) return 0;
+    const float rr = static_cast<float>(r);
+    const float inner2 = rr * rr - dy * dy;
+    if (inner2 <= 0.0f) return r;
+    const float dx = sqrtf(inner2);
+    int inset = static_cast<int>(ceilf(rr - dx - 0.5f));
+    if (inset < 0) inset = 0;
+    if (inset > r) inset = r;
+    return inset;
 }
 
 void GfxCanvas::drawRoundRect(int x, int y, int w, int h, int r, bool on) {
     if (w <= 0 || h <= 0) return;
-    if (r <= 0 || w < 5 || h < 5) { drawRect(x, y, w, h, on); return; }
-    if (r > 2) r = 2; // Crisp 1px or 2px corner cut suited to 256x64 dot matrix
-    drawHLine(x + r, y, w - 2 * r, on);
-    drawHLine(x + r, y + h - 1, w - 2 * r, on);
-    drawVLine(x, y + r, h - 2 * r, on);
-    drawVLine(x + w - 1, y + r, h - 2 * r, on);
-    if (r == 2) {
-        setPixel(x + 1, y + 1, on);
-        setPixel(x + w - 2, y + 1, on);
-        setPixel(x + 1, y + h - 2, on);
-        setPixel(x + w - 2, y + h - 2, on);
+    if (r <= 0 || w < 3 || h < 3) { drawRect(x, y, w, h, on); return; }
+    const int maxR = (w < h ? w : h) / 2;
+    if (r > maxR) r = maxR;
+    // Exact pixel-center circular arc outline (unclamped true radius!)
+    int prevIn = -1;
+    for (int row = 0; row < h; ++row) {
+        const int ins = trueRoundInset(row, h, r);
+        const int xl = x + ins;
+        const int xr = x + w - 1 - ins;
+        if (row == 0 || row == h - 1) {
+            if (xr >= xl) drawHLine(xl, y + row, xr - xl + 1, on);
+        } else if (prevIn >= 0 && ins != prevIn) {
+            const int xlo = (ins < prevIn) ? ins : prevIn;
+            const int xhi = (ins < prevIn) ? prevIn : ins;
+            drawHLine(x + xlo, y + row, xhi - xlo + 1, on);
+            drawHLine(x + w - 1 - xhi, y + row, xhi - xlo + 1, on);
+        } else {
+            setPixel(xl, y + row, on);
+            setPixel(xr, y + row, on);
+        }
+        prevIn = ins;
     }
 }
 
 void GfxCanvas::fillRoundRect(int x, int y, int w, int h, int r, bool on) {
     if (w <= 0 || h <= 0) return;
-    if (r <= 0 || w < 5 || h < 5) { fillRect(x, y, w, h, on); return; }
-    if (r > 2) r = 2;
+    if (r <= 0 || w < 3 || h < 3) { fillRect(x, y, w, h, on); return; }
+    const int maxR = (w < h ? w : h) / 2;
+    if (r > maxR) r = maxR;
     for (int row = 0; row < h; ++row) {
-        int inset = 0;
-        if (row == 0 || row == h - 1) inset = r;
-        else if (r == 2 && (row == 1 || row == h - 2)) inset = 1;
-        drawHLine(x + inset, y + row, w - 2 * inset, on);
+        const int inset = trueRoundInset(row, h, r);
+        const int spanW = w - 2 * inset;
+        if (spanW > 0) drawHLine(x + inset, y + row, spanW, on);
     }
 }
 
 void GfxCanvas::invertRoundRect(int x, int y, int w, int h, int r) {
     if (w <= 0 || h <= 0) return;
-    if (r <= 0 || w < 5 || h < 5) { invertRect(x, y, w, h); return; }
-    if (r > 2) r = 2;
+    if (r <= 0 || w < 3 || h < 3) { invertRect(x, y, w, h); return; }
+    const int maxR = (w < h ? w : h) / 2;
+    if (r > maxR) r = maxR;
     for (int row = 0; row < h; ++row) {
         const int py = y + row;
         if (py < 0 || py >= H) continue;
-        int inset = 0;
-        if (row == 0 || row == h - 1) inset = r;
-        else if (r == 2 && (row == 1 || row == h - 2)) inset = 1;
+        const int inset = trueRoundInset(row, h, r);
         int x0 = x + inset;
         int x1 = x + w - inset;
         if (x0 < 0) x0 = 0;
         if (x1 > W) x1 = W;
         const uint8_t mask = static_cast<uint8_t>(0x80u >> (py & 7));
         uint8_t* dst = fb_[py >> 3];
-        for (int cx = x0; cx < x1; ++cx) dst[cx] ^= mask;
+        uint8_t* dstL = fbLsb_ ? (*fbLsb_)[py >> 3] : nullptr;
+        for (int cx = x0; cx < x1; ++cx) {
+            dst[cx] ^= mask;
+            if (dstL) dstL[cx] ^= mask; // #FW-38A: sync XOR both planes (L0<->L3, L1<->L2)!
+        }
     }
 }
 
@@ -1121,5 +1186,329 @@ void GfxCanvas::drawSlantedDeckChar(int x, int y, int w, int h, char ch, int sla
         drawLine(sx(x + 2, mh), y + mh, sx(x + w - 1, h - 2), y + h - 2, true);
     } else if (ch == 'Z') {
         drawLine(sx(x + w - 1, 1), y + 1, sx(x + 1, h - 2), y + h - 2, true);
+    }
+}
+
+// ============================================================================
+// FW-35: True 4-level BAM hardware grayscale primitives (zero heap)
+//   level 0 = 0% (OFF), 1 = 33% (LSB), 2 = 67% (MSB), 3 = 100% (MSB+LSB)
+// ============================================================================
+void GfxCanvas::drawHLineGray(int x, int y, int len, uint8_t level) {
+    if (y < 0 || y >= H || len <= 0) return;
+    int x0 = x < 0 ? 0 : x;
+    int x1 = x + len;
+    if (x1 > W) x1 = W;
+    for (int cx = x0; cx < x1; ++cx) setPixelGray(cx, y, level);
+}
+
+void GfxCanvas::drawVLineGray(int x, int y, int len, uint8_t level) {
+    if (static_cast<unsigned>(x) >= W || len <= 0) return;
+    int y0 = y < 0 ? 0 : y;
+    int y1 = y + len;
+    if (y1 > H) y1 = H;
+    for (int cy = y0; cy < y1; ++cy) setPixelGray(x, cy, level);
+}
+
+void GfxCanvas::drawLineGray(int x0, int y0, int x1, int y1, uint8_t level) {
+    int dx = abs(x1 - x0);
+    int sx = (x0 < x1) ? 1 : -1;
+    int dy = -abs(y1 - y0);
+    int sy = (y0 < y1) ? 1 : -1;
+    int err = dx + dy;
+    while (true) {
+        setPixelGray(x0, y0, level);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+void GfxCanvas::drawRectGray(int x, int y, int w, int h, uint8_t level) {
+    if (w <= 0 || h <= 0) return;
+    drawHLineGray(x, y, w, level);
+    drawHLineGray(x, y + h - 1, w, level);
+    drawVLineGray(x, y, h, level);
+    drawVLineGray(x + w - 1, y, h, level);
+}
+
+void GfxCanvas::fillRectGray(int x, int y, int w, int h, uint8_t level) {
+    if (w <= 0 || h <= 0) return;
+    if (!grayEnabled_ || !fbLsb_) {
+        fillRect(x, y, w, h, level >= 1);
+        return;
+    }
+    if (level > 3) level = 3;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w; if (x1 > W) x1 = W;
+    int y1 = y + h; if (y1 > H) y1 = H;
+    if (x0 >= x1 || y0 >= y1) return;
+    const bool msbOn = (level & 0x02u) != 0;
+    const bool lsbOn = (level & 0x01u) != 0;
+    const int span = x1 - x0;
+    const int ye = y1 - 1;
+    const int b0 = y0 >> 3;
+    const int b1 = ye >> 3;
+    const uint8_t topMask = static_cast<uint8_t>(0xFFu >> (y0 & 7));
+    const uint8_t botMask = static_cast<uint8_t>(0xFFu << (7 - (ye & 7)));
+    auto applyBand = [&](uint8_t (&plane)[BANDS][W], bool on) {
+        if (b0 == b1) {
+            const uint8_t m = static_cast<uint8_t>(topMask & botMask);
+            uint8_t* row = plane[b0] + x0;
+            if (on) { for (int i = 0; i < span; ++i) row[i] |= m; }
+            else    { const uint8_t inv = static_cast<uint8_t>(~m); for (int i = 0; i < span; ++i) row[i] &= inv; }
+            return;
+        }
+        uint8_t* rt = plane[b0] + x0;
+        uint8_t* rb = plane[b1] + x0;
+        if (on) {
+            for (int i = 0; i < span; ++i) rt[i] |= topMask;
+            for (int b = b0 + 1; b < b1; ++b) memset(plane[b] + x0, 0xFF, static_cast<size_t>(span));
+            for (int i = 0; i < span; ++i) rb[i] |= botMask;
+        } else {
+            const uint8_t it = static_cast<uint8_t>(~topMask);
+            const uint8_t ib = static_cast<uint8_t>(~botMask);
+            for (int i = 0; i < span; ++i) rt[i] &= it;
+            for (int b = b0 + 1; b < b1; ++b) memset(plane[b] + x0, 0x00, static_cast<size_t>(span));
+            for (int i = 0; i < span; ++i) rb[i] &= ib;
+        }
+    };
+    applyBand(fb_, msbOn);
+    applyBand(*fbLsb_, lsbOn);
+}
+
+void GfxCanvas::fillTriangleGray(int x0, int y0, int x1, int y1, int x2, int y2, uint8_t level) {
+    // Integer scanline triangle rasterizer for flat-shaded 3D polyhedra (zero heap)
+    if (y0 > y1) { int t; t = y0; y0 = y1; y1 = t; t = x0; x0 = x1; x1 = t; }
+    if (y1 > y2) { int t; t = y1; y1 = y2; y2 = t; t = x1; x1 = x2; x2 = t; }
+    if (y0 > y1) { int t; t = y0; y0 = y1; y1 = t; t = x0; x0 = x1; x1 = t; }
+    if (y0 == y2) return;
+    const int minY = (y0 < 0) ? 0 : y0;
+    const int maxY = (y2 >= H) ? (H - 1) : y2;
+    for (int y = minY; y <= maxY; ++y) {
+        const bool secondHalf = (y > y1) || (y1 == y0);
+        const int segH = secondHalf ? (y2 - y1) : (y1 - y0);
+        if (segH == 0) continue;
+        int ax = x0 + ((x2 - x0) * (y - y0)) / (y2 - y0);
+        int bx = secondHalf
+            ? (x1 + ((x2 - x1) * (y - y1)) / segH)
+            : (x0 + ((x1 - x0) * (y - y0)) / segH);
+        if (ax > bx) { int t = ax; ax = bx; bx = t; }
+        drawHLineGray(ax, y, bx - ax + 1, level);
+    }
+}
+
+void GfxCanvas::drawCharGray(int x, int y, char c, uint8_t scale, uint8_t level) {
+    if (c < 0x20 || c > 0x7E) c = '?';
+    const uint8_t* glyph = VfdFonts::FONT_5X7[c - 0x20];
+    if (scale <= 1) {
+        for (int col = 0; col < 5; ++col) {
+            uint8_t bits = glyph[col];
+            for (int row = 0; row < 7; ++row) {
+                if (bits & (1u << row)) setPixelGray(x + col, y + row, level);
+            }
+        }
+    } else {
+        for (int col = 0; col < 5; ++col) {
+            uint8_t bits = glyph[col];
+            for (int row = 0; row < 7; ++row) {
+                if (bits & (1u << row)) fillRectGray(x + col * scale, y + row * scale, scale, scale, level);
+            }
+        }
+    }
+}
+
+void GfxCanvas::drawTextGray(int x, int y, const char* str, uint8_t scale, uint8_t level) {
+    if (!str) return;
+    const int adv = 6 * (scale < 1 ? 1 : scale);
+    int cx = x;
+    while (*str) {
+        drawCharGray(cx, y, *str++, scale, level);
+        cx += adv;
+    }
+}
+
+void GfxCanvas::drawText35Gray(int x, int y, const char* str, uint8_t level, int step) {
+    if (!str) return;
+    int cx = x;
+    while (*str) {
+        const uint16_t bits = lookupGlyph35(*str++);
+        if (bits) {
+            for (int r = 0; r < 5; ++r) {
+                const uint8_t row = static_cast<uint8_t>((bits >> ((4 - r) * 3)) & 7u);
+                if (row & 4u) setPixelGray(cx + 0, y + r, level);
+                if (row & 2u) setPixelGray(cx + 1, y + r, level);
+                if (row & 1u) setPixelGray(cx + 2, y + r, level);
+            }
+        }
+        cx += step;
+    }
+}
+
+void GfxCanvas::drawTextMixGray(int x, int y, const char* utf8, uint8_t level) {
+    if (!utf8) return;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(utf8);
+    int cx = x;
+    uint16_t rows[10];
+    while (*p) {
+        const uint16_t cp = decodeUtf8Next(p);
+        if (cp < 0x80u) {
+            drawCharGray(cx, y + 1, static_cast<char>(cp), 1, level);
+            cx += 6;
+        } else if (lookupCn10Any(cp, rows)) {
+            for (int r = 0; r < 10; ++r) {
+                const uint16_t bits = rows[r];
+                if (!bits) continue;
+                for (int c = 0; c < 10; ++c) {
+                    if (bits & (1u << (9 - c))) setPixelGray(cx + c, y + r, level);
+                }
+            }
+            cx += 10;
+        } else {
+            drawCharGray(cx, y + 1, '?', 1, level);
+            cx += 6;
+        }
+    }
+}
+
+void GfxCanvas::drawDiagHatch45Gray(int x, int y, int w, int h, int pitch, int thick, uint8_t level) {
+    if (w <= 0 || h <= 0 || pitch <= 0) return;
+    for (int py = 0; py < h; ++py) {
+        for (int px = 0; px < w; ++px) {
+            if (((px + py) % pitch) < thick) {
+                setPixelGray(x + px, y + py, level);
+            }
+        }
+    }
+}
+
+void GfxCanvas::drawSwissProgressBarGray(int x, int y, int w, int h, float ratio, bool showCursor) {
+    if (w <= 2 || h <= 0) return;
+    if (ratio < 0.0f) ratio = 0.0f;
+    if (ratio > 1.0f) ratio = 1.0f;
+    // L1 solid low-light track, L2 filled bar body, L3 bright 1px cursor tip
+    fillRectGray(x, y, w, h, GRAY_1);
+    const int fw = static_cast<int>(lroundf(ratio * static_cast<float>(w)));
+    if (fw > 0) {
+        fillRectGray(x, y, fw, h, GRAY_2);
+    }
+    if (showCursor) {
+        const int curX = (fw >= w) ? (x + w - 1) : (x + fw);
+        drawVLineGray(curX, (y > 0) ? (y - 1) : y, (y > 0 && y + h < H) ? (h + 2) : h, GRAY_3);
+    }
+}
+
+void GfxCanvas::drawTextMixClippedGray(int x, int y, int maxW, const char* utf8, uint8_t level) {
+    if (!utf8 || maxW <= 0) return;
+    if (!grayEnabled()) { drawTextMixClipped(x, y, maxW, utf8, level >= 1); return; }
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(utf8);
+    int cx = x;
+    const int xEnd = x + maxW;
+    uint16_t rows[10];
+    while (*p) {
+        const uint16_t cp = decodeUtf8Next(p);
+        const int cw = (cp < 0x80u) ? 6 : (lookupCn10Any(cp, rows) ? 10 : 6);
+        if (cx + cw > xEnd) break;
+        if (cp < 0x80u) {
+            drawCharGray(cx, y + 1, static_cast<char>(cp), 1, level);
+        } else if (lookupCn10Any(cp, rows)) {
+            for (int r = 0; r < 10; ++r) {
+                const uint16_t bits = rows[r];
+                if (!bits) continue;
+                for (int c = 0; c < 10; ++c) {
+                    if (bits & (1u << (9 - c))) setPixelGray(cx + c, y + r, level);
+                }
+            }
+        }
+        cx += cw;
+    }
+}
+
+void GfxCanvas::drawTextMixEllipsisGray(int x, int y, int maxW, const char* utf8, uint8_t level) {
+    if (!utf8 || maxW <= 0) return;
+    if (!grayEnabled()) { drawTextMixEllipsis(x, y, maxW, utf8, level >= 1); return; }
+    if (measureTextMix(utf8) <= maxW) {
+        drawTextMixGray(x, y, utf8, level);
+        return;
+    }
+    const int ellW = measureTextWidth("...", 1);
+    if (maxW <= ellW) {
+        drawTextGray(x, y + 1, "...", 1, level);
+        return;
+    }
+    const int limit = maxW - ellW;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(utf8);
+    int cx = x;
+    uint16_t rows[10];
+    while (*p) {
+        const uint16_t cp = decodeUtf8Next(p);
+        const int cw = (cp < 0x80u) ? 6 : (lookupCn10Any(cp, rows) ? 10 : 6);
+        if (cx + cw > x + limit) break;
+        if (cp < 0x80u) {
+            drawCharGray(cx, y + 1, static_cast<char>(cp), 1, level);
+        } else if (lookupCn10Any(cp, rows)) {
+            for (int r = 0; r < 10; ++r) {
+                const uint16_t bits = rows[r];
+                if (!bits) continue;
+                for (int c = 0; c < 10; ++c) {
+                    if (bits & (1u << (9 - c))) setPixelGray(cx + c, y + r, level);
+                }
+            }
+        }
+        cx += cw;
+    }
+    drawTextGray(cx, y + 1, "...", 1, level);
+}
+
+void GfxCanvas::drawCircleGray(int cx, int cy, int r, uint8_t level) {
+    if (r < 0) return;
+    if (!grayEnabled()) { drawCircle(cx, cy, r, level >= 1); return; }
+    int x = r, y = 0, err = 1 - x;
+    while (x >= y) {
+        setPixelGray(cx + x, cy + y, level); setPixelGray(cx + y, cy + x, level);
+        setPixelGray(cx - y, cy + x, level); setPixelGray(cx - x, cy + y, level);
+        setPixelGray(cx - x, cy - y, level); setPixelGray(cx - y, cy - x, level);
+        setPixelGray(cx + y, cy - x, level); setPixelGray(cx + x, cy - y, level);
+        ++y;
+        if (err < 0) err += 2 * y + 1;
+        else { --x; err += 2 * (y - x) + 1; }
+    }
+}
+
+void GfxCanvas::drawRoundRectGray(int x, int y, int w, int h, int r, uint8_t level) {
+    if (w <= 0 || h <= 0) return;
+    if (!grayEnabled()) { drawRoundRect(x, y, w, h, r, level >= 1); return; }
+    if (r <= 0) { drawRectGray(x, y, w, h, level); return; }
+    const int maxR = (w < h ? w : h) / 2;
+    if (r > maxR) r = maxR;
+    for (int py = 0; py < h; ++py) {
+        const int inset = trueRoundInset(py, h, r);
+        const int lx = x + inset;
+        const int rx = x + w - 1 - inset;
+        if (py == 0 || py == h - 1) {
+            if (rx >= lx) drawHLineGray(lx, y + py, rx - lx + 1, level);
+        } else {
+            const int prevIns = trueRoundInset(py - 1, h, r);
+            const int nextIns = trueRoundInset(py + 1, h, r);
+            const int edgeL = (prevIns > nextIns ? prevIns : nextIns);
+            const int span = (edgeL > inset) ? (edgeL - inset) : 1;
+            drawHLineGray(lx, y + py, span, level);
+            drawHLineGray(rx - span + 1, y + py, span, level);
+        }
+    }
+}
+
+void GfxCanvas::fillRoundRectGray(int x, int y, int w, int h, int r, uint8_t level) {
+    if (w <= 0 || h <= 0) return;
+    if (!grayEnabled()) { fillRoundRect(x, y, w, h, r, level >= 1); return; }
+    if (r <= 0) { fillRectGray(x, y, w, h, level); return; }
+    const int maxR = (w < h ? w : h) / 2;
+    if (r > maxR) r = maxR;
+    // Exact pixel-center circular arc span fill (matches fillRoundRect identically!)
+    for (int py = 0; py < h; ++py) {
+        const int inset = trueRoundInset(py, h, r);
+        const int spanW = w - inset * 2;
+        if (spanW > 0) drawHLineGray(x + inset, y + py, spanW, level);
     }
 }

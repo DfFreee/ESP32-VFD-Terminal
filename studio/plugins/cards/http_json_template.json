@@ -1,0 +1,24 @@
+{
+  "id": "http_json_template",
+  "name": "Home Assistant / REST 模板",
+  "description": "通用零代码 JSON 卡片模板：填入你的局域网 REST / Home Assistant 接口地址与 Bearer Token 即可使用。",
+  "type": "http_json",
+  "enabled": false,
+  "slot": 1,
+  "intervalSec": 60,
+  "url": "http://127.0.0.1:8123/api/states/sensor.room_temperature",
+  "headers": {
+    "Authorization": "Bearer REPLACE_WITH_YOUR_TOKEN"
+  },
+  "extract": {
+    "state": "state",
+    "unit": "attributes.unit_of_measurement",
+    "friendly": "attributes.friendly_name"
+  },
+  "template": {
+    "title": "{{friendly}}",
+    "badge": "HA",
+    "value": "{{state}} {{unit}}",
+    "sub": "REST 自动同步"
+  }
+}

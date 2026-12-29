@@ -629,27 +629,40 @@ void AppAudio::renderRetroCarDeck(GfxCanvas& gfx, const SensorSnapshot& snap, co
     gfx.drawText35(169, 7, "+3", true, 4);
     gfx.drawText35(192, 7, "+6", true, 4);
 
+    const bool g4 = gfx.grayEnabled();
     const int segL = static_cast<int>(vuL_ * 22.0f + 0.5f);
     const int segR = static_cast<int>(vuR_ * 22.0f + 0.5f);
     const int pkL  = static_cast<int>(vuPeakL_ * 21.0f + 0.5f);
     const int pkR  = static_cast<int>(vuPeakR_ * 21.0f + 0.5f);
     for (int seg = 0; seg < 22; ++seg) {
         const int sx = 55 + seg * 7;
-        // V3.8.31: only paint the peak-hold cell while that channel is really alive,
-        // otherwise the falling peak leaves a lonely dot at seg 0 after silence.
-        if (seg < segL || (pkL > 0 && vuPeakL_ > 0.02f && seg == pkL)) gfx.fillRect(sx, 2, 5, 3, true);
-        else                                                          gfx.setPixel(sx + 2, 3, true);
-        if (seg < segR || (pkR > 0 && vuPeakR_ > 0.02f && seg == pkR)) gfx.fillRect(sx, 13, 5, 3, true);
-        else                                                          gfx.setPixel(sx + 2, 14, true);
+        // #FW-38A: true 4-level VU meter (L1 empty track, L2 lit body, L3 peak/hot zone)
+        if (g4) {
+            const bool isPkL = (pkL > 0 && vuPeakL_ > 0.02f && seg == pkL);
+            const bool isPkR = (pkR > 0 && vuPeakR_ > 0.02f && seg == pkR);
+            gfx.fillRectGray(sx, 2, 5, 3, isPkL ? GfxCanvas::GRAY_3 : (seg < segL ? (seg >= 16 ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2) : GfxCanvas::GRAY_1));
+            gfx.fillRectGray(sx, 13, 5, 3, isPkR ? GfxCanvas::GRAY_3 : (seg < segR ? (seg >= 16 ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2) : GfxCanvas::GRAY_1));
+        } else {
+            if (seg < segL || (pkL > 0 && vuPeakL_ > 0.02f && seg == pkL)) gfx.fillRect(sx, 2, 5, 3, true);
+            else                                                          gfx.setPixel(sx + 2, 3, true);
+            if (seg < segR || (pkR > 0 && vuPeakR_ > 0.02f && seg == pkR)) gfx.fillRect(sx, 13, 5, 3, true);
+            else                                                          gfx.setPixel(sx + 2, 14, true);
+        }
     }
 
     gfx.fillRect(215, 2, 17, 7, true);
     gfx.drawText35(217, 3, "0VU", false, 4);
-    gfx.drawRect(235, 2, 16, 7, true);
-    gfx.drawText35(239, 3, "NR", true, 4);
-    gfx.drawText35(215, 11, live ? "STEREO" : "STDBY", true, 4);
-
-    gfx.drawHLine(4, 18, 249, true);
+    if (g4) {
+        gfx.drawRectGray(235, 2, 16, 7, GfxCanvas::GRAY_2);
+        gfx.drawText35Gray(239, 3, "NR", GfxCanvas::GRAY_2, 4);
+        gfx.drawText35Gray(215, 11, live ? "STEREO" : "STDBY", live ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1, 4);
+        gfx.drawHLineGray(4, 18, 249, GfxCanvas::GRAY_1);
+    } else {
+        gfx.drawRect(235, 2, 16, 7, true);
+        gfx.drawText35(239, 3, "NR", true, 4);
+        gfx.drawText35(215, 11, live ? "STEREO" : "STDBY", true, 4);
+        gfx.drawHLine(4, 18, 249, true);
+    }
 
     // Lower-left 20-Band Horizontally-Sliced VFD Graphic EQ
     for (int i = 0; i < 20; ++i) {
@@ -664,25 +677,44 @@ void AppAudio::renderRetroCarDeck(GfxCanvas& gfx, const SensorSnapshot& snap, co
 
         const int bx = 7 + i * 8;
         for (int y = 54; y >= 55 - hPx && y >= 21; y -= 3) {
-            gfx.fillRect(bx, y - 1, 6, 2, true);
+            if (g4) gfx.fillRectGray(bx, y - 1, 6, 2, (y <= 30) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2);
+            else    gfx.fillRect(bx, y - 1, 6, 2, true);
         }
         const int pPx = static_cast<int>(eqPeak20_[i] * 35.0f / 255.0f);
         if (pPx > 0) {
             const int py = 55 - pPx;
-            if (py >= 20 && py <= 54) gfx.drawHLine(bx, py, 6, true);
+            if (py >= 20 && py <= 54) {
+                if (g4) gfx.drawHLineGray(bx, py, 6, GfxCanvas::GRAY_3);
+                else    gfx.drawHLine(bx, py, 6, true);
+            }
         }
     }
     for (int y = 22; y < 55; y += 4) {
-        gfx.setPixel(3, y, true);
-        gfx.setPixel(169, y, true);
+        if (g4) {
+            gfx.setPixelGray(3, y, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(169, y, GfxCanvas::GRAY_1);
+        } else {
+            gfx.setPixel(3, y, true);
+            gfx.setPixel(169, y, true);
+        }
     }
-    gfx.drawText35(7,   58, "63",   true, 4);
-    gfx.drawText35(31,  58, "160",  true, 4);
-    gfx.drawText35(58,  58, "400",  true, 4);
-    gfx.drawText35(88,  58, "1K",   true, 4);
-    gfx.drawText35(110, 58, "2.5K", true, 4);
-    gfx.drawText35(139, 58, "6K",   true, 4);
-    gfx.drawText35(157, 58, "16K",  true, 4);
+    if (g4) {
+        gfx.drawText35Gray(7,   58, "63",   GfxCanvas::GRAY_1, 4);
+        gfx.drawText35Gray(31,  58, "160",  GfxCanvas::GRAY_1, 4);
+        gfx.drawText35Gray(58,  58, "400",  GfxCanvas::GRAY_1, 4);
+        gfx.drawText35Gray(88,  58, "1K",   GfxCanvas::GRAY_1, 4);
+        gfx.drawText35Gray(110, 58, "2.5K", GfxCanvas::GRAY_1, 4);
+        gfx.drawText35Gray(139, 58, "6K",   GfxCanvas::GRAY_1, 4);
+        gfx.drawText35Gray(157, 58, "16K",  GfxCanvas::GRAY_1, 4);
+    } else {
+        gfx.drawText35(7,   58, "63",   true, 4);
+        gfx.drawText35(31,  58, "160",  true, 4);
+        gfx.drawText35(58,  58, "400",  true, 4);
+        gfx.drawText35(88,  58, "1K",   true, 4);
+        gfx.drawText35(110, 58, "2.5K", true, 4);
+        gfx.drawText35(139, 58, "6K",   true, 4);
+        gfx.drawText35(157, 58, "16K",  true, 4);
+    }
 
     // Lower-right slanted dominant-frequency readout + [EQ ON]
     static const char* const DOM_LABELS[7] = {"63HZ", "160HZ", "400HZ", "1KHZ", "2.5K", "6KHZ", "16KHZ"};
@@ -706,32 +738,51 @@ void AppAudio::renderRetroCarDeck(GfxCanvas& gfx, const SensorSnapshot& snap, co
     gfx.drawText35(241, 31, specLive_ ? "ON" : "--", true, 4);
 
     // Chamfered parallelogram cassette deck box with beat-synced spinning twin reels
-    gfx.drawLine(180, 40, 253, 40, true);
-    gfx.drawLine(176, 55, 249, 55, true);
-    gfx.drawLine(180, 40, 176, 55, true);
-    gfx.drawLine(253, 40, 249, 55, true);
+    if (g4) {
+        gfx.drawLineGray(180, 40, 253, 40, GfxCanvas::GRAY_1);
+        gfx.drawLineGray(176, 55, 249, 55, GfxCanvas::GRAY_1);
+        gfx.drawLineGray(180, 40, 176, 55, GfxCanvas::GRAY_1);
+        gfx.drawLineGray(253, 40, 249, 55, GfxCanvas::GRAY_1);
+    } else {
+        gfx.drawLine(180, 40, 253, 40, true);
+        gfx.drawLine(176, 55, 249, 55, true);
+        gfx.drawLine(180, 40, 176, 55, true);
+        gfx.drawLine(253, 40, 249, 55, true);
+    }
     const int reelCx[2] = {192, 214};
     for (int ri = 0; ri < 2; ++ri) {
         const int rcx = reelCx[ri];
-        gfx.drawCircle(rcx, 47, 5, true);
+        if (g4) gfx.drawCircleGray(rcx, 47, 5, GfxCanvas::GRAY_2);
+        else    gfx.drawCircle(rcx, 47, 5, true);
         for (int s = 0; s < 3; ++s) {
             const float a = tapeAngle_ + static_cast<float>(s) * 2.094395f + static_cast<float>(ri) * 0.4f;
             const int sx = rcx + static_cast<int>(roundf(cosf(a) * 3.5f));
             const int sy = 47  + static_cast<int>(roundf(sinf(a) * 3.2f));
-            gfx.drawLine(rcx, 47, sx, sy, true);
+            if (g4) gfx.drawLineGray(rcx, 47, sx, sy, (s == 0) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1);
+            else    gfx.drawLine(rcx, 47, sx, sy, true);
         }
     }
-    gfx.drawHLine(196, 43, 15, true);
-    gfx.drawHLine(196, 52, 15, true);
-    gfx.drawText35(224, 43, "TAPE", true, 4);
-    gfx.drawText35(224, 49, "48K",  true, 4);
-
-    // Bottom classic Hi-Fi signal-path line
-    gfx.drawHLine(175, 60, 14, true);
-    gfx.drawText35(191, 58, "AMP", true, 4);
-    gfx.drawHLine(205, 60, 12, true);
-    gfx.drawText35(219, 58, "TONE", true, 4);
-    gfx.drawHLine(237, 60, 16, true);
+    if (g4) {
+        gfx.drawHLineGray(196, 43, 15, GfxCanvas::GRAY_1);
+        gfx.drawHLineGray(196, 52, 15, GfxCanvas::GRAY_1);
+        gfx.drawText35Gray(224, 43, "TAPE", GfxCanvas::GRAY_2, 4);
+        gfx.drawText35Gray(224, 49, "48K",  GfxCanvas::GRAY_2, 4);
+        gfx.drawHLineGray(175, 60, 14, GfxCanvas::GRAY_1);
+        gfx.drawText35Gray(191, 58, "AMP", GfxCanvas::GRAY_1, 4);
+        gfx.drawHLineGray(205, 60, 12, GfxCanvas::GRAY_1);
+        gfx.drawText35Gray(219, 58, "TONE", GfxCanvas::GRAY_1, 4);
+        gfx.drawHLineGray(237, 60, 16, GfxCanvas::GRAY_1);
+    } else {
+        gfx.drawHLine(196, 43, 15, true);
+        gfx.drawHLine(196, 52, 15, true);
+        gfx.drawText35(224, 43, "TAPE", true, 4);
+        gfx.drawText35(224, 49, "48K",  true, 4);
+        gfx.drawHLine(175, 60, 14, true);
+        gfx.drawText35(191, 58, "AMP", true, 4);
+        gfx.drawHLine(205, 60, 12, true);
+        gfx.drawText35(219, 58, "TONE", true, 4);
+        gfx.drawHLine(237, 60, 16, true);
+    }
 }
 
 // ============================================================================
@@ -762,6 +813,7 @@ bool AppAudio::drawVinylLyricStage(GfxCanvas& gfx, int vx, int vy, int vw, int v
         { 3, 11,  1,  9},
         {15,  7, 13,  5}
     };
+    const bool g4 = gfx.grayEnabled();
     const int rowBytes = (static_cast<int>(vinylW_) + 7) / 8;
     int baseY = vy;
     if (totalH <= vh) baseY = vy + (vh - totalH) / 2;
@@ -773,6 +825,18 @@ bool AppAudio::drawVinylLyricStage(GfxCanvas& gfx, int vx, int vy, int vw, int v
             const int dy = dstY + r;
             if (dy < vy || dy >= vy + vh) continue;
             if (dy < 0 || dy >= GfxCanvas::H) continue;
+            const uint8_t* row = vinylBmp_ + (srcRowStart + r) * rowBytes; // #FW-38A: real rowBytes stride!
+            if (g4) {
+                // #FW-38A: ZERO Bayer mosaic in 4-gray mode! prev/next = solid L1, active = L3 (bilingual L3/L2).
+                uint8_t lv = faded ? GfxCanvas::GRAY_1 : GfxCanvas::GRAY_3;
+                if (!faded && slotH >= 24 && r >= slotH / 2) lv = GfxCanvas::GRAY_2;
+                for (int xx = 0; xx < w; ++xx) {
+                    if (!(row[xx >> 3] & (0x80u >> (xx & 7)))) continue;
+                    const int dx = x0 + xx;
+                    if (dx >= vx && dx < vx + vw) gfx.setPixelGray(dx, dy, lv);
+                }
+                continue;
+            }
             const int ey0 = dy - vy;
             const int ey1 = (vy + vh - 1) - dy;
             const int distEdge = (ey0 < ey1) ? ey0 : ey1;
@@ -782,7 +846,6 @@ bool AppAudio::drawVinylLyricStage(GfxCanvas& gfx, int vx, int vy, int vw, int v
                 if (EDGE_T[distEdge] < thresh) thresh = EDGE_T[distEdge];
             }
             if (thresh == 0) continue;
-            const uint8_t* row = vinylBmp_ + (srcRowStart + r) * VINYL_ROW_BYTES;
             for (int xx = 0; xx < w; ++xx) {
                 if (!(row[xx >> 3] & (0x80u >> (xx & 7)))) continue;
                 const int dx = x0 + xx;
@@ -868,7 +931,7 @@ void AppAudio::drawAcousticCurve(GfxCanvas& gfx, int x0, int x1, int baseY, int 
 // ============================================================================
 void AppAudio::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                                const DeviceSettings& cfg, bool live, uint32_t nowMs) {
-    (void)cfg;
+    const bool g4 = (cfg.grayMode != 0);
     gfx.clear(false);
     const uint8_t v = (view_ < 3) ? view_ : 0;
     // #FW-34C: single authoritative marquee tick per frame with exact viewport width
@@ -1050,10 +1113,17 @@ void AppAudio::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         gfx.fillRect(3, 41, 247, 2, false);
 
         // Full-width 32-bar two-layer stepped spectrum (x=3..249, hard-clamped inside y=43..55!)
+        // FW-35: in 4-GRAY mode -> L1 subtle base grid, L2 smooth glowing bar bodies, L3 bright peak-hold caps!
         const int eqYTop = 43;
         const int eqYBot = 55;
         const int eqHMax = eqYBot - eqYTop + 1; // 13px max
-        LoneTrailKit::drawBayer25Rect(gfx, 3, eqYBot - 8, 247, 9, true);
+        if (g4) {
+            gfx.fillRectGray(3, eqYBot - 8, 247, 1, GfxCanvas::GRAY_1);
+            gfx.fillRectGray(3, eqYBot - 4, 247, 1, GfxCanvas::GRAY_1);
+            gfx.fillRectGray(3, eqYBot,     247, 1, GfxCanvas::GRAY_1);
+        } else {
+            LoneTrailKit::drawBayer25Rect(gfx, 3, eqYBot - 8, 247, 9, true);
+        }
         for (int i = 0; i < 32; ++i) {
             const int b0 = (i * BANDS) / 32;
             const int b1 = ((i + 1) * BANDS) / 32;
@@ -1069,48 +1139,77 @@ void AppAudio::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             if (bh > 0) {
                 const int yTop = constrain(eqYBot - bh + 1, eqYTop, eqYBot);
                 const int hClamped = eqYBot - yTop + 1;
-                gfx.fillRect(bx, yTop, bw, hClamped, true);
-                if (hClamped >= 5) gfx.drawHLine(bx, yTop + 2, bw, false);
+                if (g4) {
+                    gfx.fillRectGray(bx, yTop, bw, hClamped, GfxCanvas::GRAY_2);
+                    gfx.drawHLineGray(bx, yTop, bw, GfxCanvas::GRAY_3);
+                } else {
+                    gfx.fillRect(bx, yTop, bw, hClamped, true);
+                    if (hClamped >= 5) gfx.drawHLine(bx, yTop + 2, bw, false);
+                }
             }
             const int pk = static_cast<int>(lroundf((peak_[b0] * static_cast<float>(eqHMax)) / 255.0f));
             const int py = constrain(eqYBot - pk + 1, eqYTop, eqYBot);
             if (pk > bh + 1 && py >= eqYTop && py <= eqYBot) {
-                gfx.drawHLine(bx, py, bw, true);
+                if (g4) gfx.drawHLineGray(bx, py, bw, GfxCanvas::GRAY_3);
+                else    gfx.drawHLine(bx, py, bw, true);
             }
         }
         // Bottom progress rail at y=59..61 (3px black gap above, 1px black margin at y=62!)
-        LoneTrailKit::drawSwissProgressBar(gfx, 3, 59, 247, 3, trackRatio, false);
+        if (g4) gfx.drawSwissProgressBarGray(3, 59, 247, 3, trackRatio, false);
+        else    LoneTrailKit::drawSwissProgressBar(gfx, 3, 59, 247, 3, trackRatio, false);
     } else if (v == 1) {
-        // #FW-34 2/3 PRECISION REEL (old 3/4, Ridge Wave removed!)
+        // #FW-34 / #FW-36 2/3 PRECISION REEL (L1/L2 rings & spokes, L3 highlight & hub!)
         drawTopBar(topState);
         const int cx = 20, cy = 36, r = 15;
         const float slowAng = vinylAngle_ * 0.45f;
-        gfx.drawCircle(cx, cy, r, true);
-        gfx.drawCircle(cx, cy, r - 2, true);
+        if (g4) {
+            gfx.drawCircleGray(cx, cy, r, GfxCanvas::GRAY_2);
+            gfx.drawCircleGray(cx, cy, r - 2, GfxCanvas::GRAY_1);
+        } else {
+            gfx.drawCircle(cx, cy, r, true);
+            gfx.drawCircle(cx, cy, r - 2, true);
+        }
         for (int k = 0; k < 12; ++k) {
             const float a = slowAng + k * (6.2831853f / 12.0f);
-            gfx.setPixel(cx + static_cast<int>(lroundf(cosf(a) * (r - 1))),
-                         cy + static_cast<int>(lroundf(sinf(a) * (r - 1))), (k % 3 == 0));
+            const int tx = cx + static_cast<int>(lroundf(cosf(a) * (r - 1)));
+            const int ty = cy + static_cast<int>(lroundf(sinf(a) * (r - 1)));
+            if (g4) gfx.setPixelGray(tx, ty, (k % 3 == 0) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1);
+            else    gfx.setPixel(tx, ty, (k % 3 == 0));
         }
         for (int k = 0; k < 3; ++k) {
             const float a = slowAng + k * 2.0943951f;
             const int hx = cx + static_cast<int>(lroundf(cosf(a) * 8.0f));
             const int hy = cy + static_cast<int>(lroundf(sinf(a) * 8.0f));
-            gfx.drawLine(cx + static_cast<int>(lroundf(cosf(a) * 4.0f)),
-                         cy + static_cast<int>(lroundf(sinf(a) * 4.0f)),
-                         cx + static_cast<int>(lroundf(cosf(a) * 12.0f)),
-                         cy + static_cast<int>(lroundf(sinf(a) * 12.0f)), true);
-            gfx.drawCircle(hx, hy, 2, true);
+            if (g4) {
+                gfx.drawLineGray(cx + static_cast<int>(lroundf(cosf(a) * 4.0f)),
+                                 cy + static_cast<int>(lroundf(sinf(a) * 4.0f)),
+                                 cx + static_cast<int>(lroundf(cosf(a) * 12.0f)),
+                                 cy + static_cast<int>(lroundf(sinf(a) * 12.0f)),
+                                 (k == 0) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2);
+                gfx.drawCircleGray(hx, hy, 2, (k == 0) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1);
+            } else {
+                gfx.drawLine(cx + static_cast<int>(lroundf(cosf(a) * 4.0f)),
+                             cy + static_cast<int>(lroundf(sinf(a) * 4.0f)),
+                             cx + static_cast<int>(lroundf(cosf(a) * 12.0f)),
+                             cy + static_cast<int>(lroundf(sinf(a) * 12.0f)), true);
+                gfx.drawCircle(hx, hy, 2, true);
+            }
         }
         gfx.fillCircle(cx, cy, 3, true);
         gfx.fillCircle(cx, cy, 1, false);
-        gfx.drawLine(34, 21, 37, 29, true);
-        gfx.fillRect(36, 28, 2, 2, true);
-        gfx.drawVLine(39, 15, 41, true);
+        if (g4) {
+            gfx.drawLineGray(34, 21, 37, 29, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(36, 28, 2, 2, GfxCanvas::GRAY_3);
+            gfx.drawVLineGray(39, 15, 41, GfxCanvas::GRAY_1);
+        } else {
+            gfx.drawLine(34, 21, 37, 29, true);
+            gfx.fillRect(36, 28, 2, 2, true);
+            gfx.drawVLine(39, 15, 41, true);
+        }
         if (!drawVinylLyricStage(gfx, 43, 14, 206, 43, nowMs)) drawLyricStrip(14, 57, 43, 249);
         LoneTrailKit::drawSwissProgressBar(gfx, 3, 59, 247, 3, trackRatio, false);
     } else {
-        // View 2: 3/3 RHINE ACOUSTIC DECK (old 4/4)
+        // View 2: 3/3 RHINE ACOUSTIC DECK (FW-36: L1 VU slots, L2 bars, L3 peaks & reel highlight!)
         static const char* const DOM_LABELS[7] = {"63HZ", "160HZ", "400HZ", "1KHZ", "2.5K", "6KHZ", "16KHZ"};
         const int domIdx = constrain((domBand_ * 7) / 20, 0, 6);
         const char* domStr = specLive_ ? DOM_LABELS[domIdx] : "STBY";
@@ -1123,55 +1222,81 @@ void AppAudio::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         gfx.drawText(248 - fw, 3, domStr, 1, false);
 
         // Left column x=4..98: dB marks + dual lab level meters + minimal twin-reel tape + LIVE
-        gfx.drawText35(16, 14, "-20", true, 4);
-        gfx.drawText35(38, 14, "-6", true, 4);
-        gfx.drawText35(56, 14, "0", true, 4);
-        gfx.drawText35(76, 14, "+3", true, 4);
+        if (g4) {
+            gfx.drawText35Gray(16, 14, "-20", GfxCanvas::GRAY_1, 4);
+            gfx.drawText35Gray(38, 14, "-6",  GfxCanvas::GRAY_1, 4);
+            gfx.drawText35Gray(56, 14, "0",   GfxCanvas::GRAY_2, 4);
+            gfx.drawText35Gray(76, 14, "+3",  GfxCanvas::GRAY_2, 4);
+        } else {
+            gfx.drawText35(16, 14, "-20", true, 4);
+            gfx.drawText35(38, 14, "-6", true, 4);
+            gfx.drawText35(56, 14, "0", true, 4);
+            gfx.drawText35(76, 14, "+3", true, 4);
+        }
         auto drawLabMeter = [&](int y, const char* label, float val, float pk) {
             gfx.drawText35(4, y + 1, label, true, 4);
             const int bx = 16, bw = 80;
             const int lit = constrain(static_cast<int>(lroundf(val * 20.0f)), 0, 20);
             for (int i = 0; i < 20; ++i) {
                 const int sx = bx + i * 4;
-                if (i < lit) gfx.fillRect(sx, y + 1, 3, 6, true);
-                else gfx.setPixel(sx + 1, y + 4, true);
+                if (g4) {
+                    if (i < lit) gfx.fillRectGray(sx, y + 1, 3, 6, (i >= 15) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_2);
+                    else         gfx.fillRectGray(sx, y + 1, 3, 6, GfxCanvas::GRAY_1);
+                } else {
+                    if (i < lit) gfx.fillRect(sx, y + 1, 3, 6, true);
+                    else gfx.setPixel(sx + 1, y + 4, true);
+                }
             }
             const int px = bx + constrain(static_cast<int>(lroundf(pk * (bw - 1))), 0, bw - 1);
-            gfx.drawVLine(px, y, 8, true);
+            if (g4) gfx.drawVLineGray(px, y, 8, GfxCanvas::GRAY_3);
+            else    gfx.drawVLine(px, y, 8, true);
         };
         drawLabMeter(21, "L", vuL_, vuPeakL_);
         drawLabMeter(33, "R", vuR_, vuPeakR_);
 
-        // #FW-30 [修-08]: twin reels BOTH rotate clockwise at graceful ~0.8 rad/s (physical realism!)
+        // #FW-30 [修-08]: twin reels BOTH rotate clockwise at graceful ~0.8 rad/s
         const float slowReel = vinylAngle_ * 0.55f;
         for (int rr = 0; rr < 2; ++rr) {
             const int rcx = 14 + rr * 22, rcy = 52;
-            gfx.drawCircle(rcx, rcy, 5, true);
-            gfx.drawCircle(rcx, rcy, 1, true);
+            if (g4) {
+                gfx.drawCircleGray(rcx, rcy, 5, GfxCanvas::GRAY_2);
+                gfx.drawCircleGray(rcx, rcy, 1, GfxCanvas::GRAY_3);
+            } else {
+                gfx.drawCircle(rcx, rcy, 5, true);
+                gfx.drawCircle(rcx, rcy, 1, true);
+            }
             for (int k = 0; k < 3; ++k) {
                 const float a = slowReel + k * 2.0943951f;
-                gfx.drawLine(rcx, rcy,
-                             rcx + static_cast<int>(lroundf(cosf(a) * 4.0f)),
-                             rcy + static_cast<int>(lroundf(sinf(a) * 4.0f)), true);
+                const int ex = rcx + static_cast<int>(lroundf(cosf(a) * 4.0f));
+                const int ey = rcy + static_cast<int>(lroundf(sinf(a) * 4.0f));
+                if (g4) gfx.drawLineGray(rcx, rcy, ex, ey, (k == 0) ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1);
+                else    gfx.drawLine(rcx, rcy, ex, ey, true);
             }
         }
-        gfx.drawLine(19, 49, 31, 49, true);
-        gfx.drawLine(19, 55, 31, 55, true);
+        if (g4) {
+            gfx.drawLineGray(19, 49, 31, 49, GfxCanvas::GRAY_1);
+            gfx.drawLineGray(19, 55, 31, 55, GfxCanvas::GRAY_1);
+        } else {
+            gfx.drawLine(19, 49, 31, 49, true);
+            gfx.drawLine(19, 55, 31, 55, true);
+        }
         const int tx = 58, ty = 51;
         if (live) {
             gfx.fillRect(tx, ty + 1, 1, 3, true);
             gfx.fillRect(tx + 1, ty + 2, 1, 1, true);
             gfx.setPixel(tx + 2, ty + 2, true);
         }
-        gfx.drawText35(tx + 6, ty, live ? "LIVE" : "STBY", true, 4);
+        if (g4 && !live) gfx.drawText35Gray(tx + 6, ty, "STBY", GfxCanvas::GRAY_1, 4);
+        else             gfx.drawText35(tx + 6, ty, live ? "LIVE" : "STBY", true, 4);
 
         // Swiss 1px vertical axis x=103 + 3x7 dynamic slider
-        gfx.drawVLine(103, 13, 49, true);
+        if (g4) gfx.drawVLineGray(103, 13, 49, GfxCanvas::GRAY_1);
+        else    gfx.drawVLine(103, 13, 49, true);
         const float avgV = constrain((vuL_ + vuR_) * 0.5f, 0.0f, 1.0f);
         const int sliderY = 14 + static_cast<int>(lroundf((1.0f - avgV) * 34.0f));
         gfx.fillRect(102, constrain(sliderY, 13, 54), 3, 7, true);
 
-        // Right column x=110..249: 20-band Rhine horizontal-sliced EQ + damped peak lines
+        // Right column x=110..249: 20-band Rhine horizontal-sliced EQ + L3 peak caps
         for (int i = 0; i < 20; ++i) {
             const int b0 = (i * BANDS) / 20;
             const int b1 = ((i + 1) * BANDS) / 20;
@@ -1184,19 +1309,31 @@ void AppAudio::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             if (hPx > 37) hPx = 37;
             const int bx = 110 + i * 7;
             for (int y = 52; y >= 52 - hPx + 1; y -= 3) {
-                gfx.fillRect(bx, y - 1, 5, 2, true);
+                if (g4) gfx.fillRectGray(bx, y - 1, 5, 2, GfxCanvas::GRAY_2);
+                else    gfx.fillRect(bx, y - 1, 5, 2, true);
             }
             const int pk = static_cast<int>(lroundf(eqPeak20_[i] * 37.0f / 255.0f));
             if (pk > 0) {
                 const int py = 52 - pk;
-                if (py >= 14 && py <= 52) gfx.drawHLine(bx, py, 5, true);
+                if (py >= 14 && py <= 52) {
+                    if (g4) gfx.drawHLineGray(bx, py, 5, GfxCanvas::GRAY_3);
+                    else    gfx.drawHLine(bx, py, 5, true);
+                }
             }
         }
-        gfx.drawText35(111, 56, "63", true, 4);
-        gfx.drawText35(139, 56, "250", true, 4);
-        gfx.drawText35(171, 56, "1K", true, 4);
-        gfx.drawText35(203, 56, "4K", true, 4);
-        gfx.drawText35(232, 56, "16K", true, 4);
+        if (g4) {
+            gfx.drawText35Gray(111, 56, "63",  GfxCanvas::GRAY_1, 4);
+            gfx.drawText35Gray(139, 56, "250", GfxCanvas::GRAY_1, 4);
+            gfx.drawText35Gray(171, 56, "1K",  GfxCanvas::GRAY_1, 4);
+            gfx.drawText35Gray(203, 56, "4K",  GfxCanvas::GRAY_1, 4);
+            gfx.drawText35Gray(232, 56, "16K", GfxCanvas::GRAY_1, 4);
+        } else {
+            gfx.drawText35(111, 56, "63", true, 4);
+            gfx.drawText35(139, 56, "250", true, 4);
+            gfx.drawText35(171, 56, "1K", true, 4);
+            gfx.drawText35(203, 56, "4K", true, 4);
+            gfx.drawText35(232, 56, "16K", true, 4);
+        }
     }
 }
 void AppAudio::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
@@ -1314,11 +1451,21 @@ void AppAudio::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
                 { 3, 11,  1,  9},
                 {15,  7, 13,  5}
             };
-            const int thresh = static_cast<int>((el * 17UL) / 180UL);
-            for (int y = 0; y < GfxCanvas::H; ++y) {
-                for (int x = 0; x < GfxCanvas::W; ++x) {
-                    if (!gfx.getPixel(x, y)) continue;
-                    if (BAYER_T[y & 3][x & 3] >= thresh) gfx.setPixel(x, y, false);
+            if (gfx.grayEnabled()) {
+                const int keepLv = (el < 60UL) ? 1 : ((el < 120UL) ? 2 : 3);
+                for (int y = 0; y < GfxCanvas::H; ++y) {
+                    for (int x = 0; x < GfxCanvas::W; ++x) {
+                        const uint8_t lv = gfx.getPixelGray(x, y);
+                        if (lv > keepLv) gfx.setPixelGray(x, y, static_cast<uint8_t>(keepLv));
+                    }
+                }
+            } else {
+                const int thresh = static_cast<int>((el * 17UL) / 180UL);
+                for (int y = 0; y < GfxCanvas::H; ++y) {
+                    for (int x = 0; x < GfxCanvas::W; ++x) {
+                        if (!gfx.getPixel(x, y)) continue;
+                        if (BAYER_T[y & 3][x & 3] >= thresh) gfx.setPixel(x, y, false);
+                    }
                 }
             }
         }
@@ -1397,11 +1544,11 @@ void AppAudio::renderM3eView0(GfxCanvas& gfx, const SensorSnapshot& snap, const 
         else gfx.drawTextMixEllipsis(6, 29, 241, l2, true);
     }
 
-    // FW-19: 48-band log-spaced spectrum expanded into y=45..60 (max height 16px),
-    // damped rise/fall via specSmooth_; bottom 2px stays pure black breathing margin.
+    // #FW-38B Snowflake-style full-height L1 rounded slot spectrum + L2/L3 rounded bar + detached L3 peak cap!
     constexpr int NB = 48;
     constexpr int specBaseY = 60;
     constexpr int maxH = 16;
+    const bool g4 = gfx.grayEnabled();
     for (int i = 0; i < NB; ++i) {
         const int b0 = (i * BANDS) / NB;
         const int b1 = ((i + 1) * BANDS) / NB;
@@ -1412,8 +1559,28 @@ void AppAudio::renderM3eView0(GfxCanvas& gfx, const SensorSnapshot& snap, const 
         if (mag > 10 && bh < 1) bh = 1;
         if (bh > maxH) bh = maxH;
         const int x = 6 + i * 5;
-        if (bh > 0) gfx.fillRect(x, specBaseY - bh + 1, 4, bh, true);
-        else gfx.setPixel(x + 1, specBaseY, true);
+        if (g4) {
+            const int slotTop = specBaseY - maxH + 1;
+            gfx.fillRoundRectGray(x, slotTop, 4, maxH, 1, GfxCanvas::GRAY_1);
+            if (bh > 0) {
+                const int yTop = specBaseY - bh + 1;
+                if (bh >= 3) {
+                    gfx.fillRoundRectGray(x, yTop, 4, bh, 1, GfxCanvas::GRAY_2);
+                    gfx.fillRoundRectGray(x, yTop, 4, 2, 1, GfxCanvas::GRAY_3);
+                } else {
+                    gfx.fillRectGray(x, yTop, 4, bh, GfxCanvas::GRAY_3);
+                }
+            }
+            const int pk = (static_cast<int>(lroundf(peak_[b0])) * maxH) / 255;
+            const int pkY = specBaseY - pk + 1;
+            if (pk > bh + 1 && pkY >= slotTop && pkY + 1 <= specBaseY) {
+                gfx.fillRoundRectGray(x, pkY, 4, 2, 1, GfxCanvas::GRAY_3);
+            }
+        } else if (bh > 0) {
+            gfx.fillRect(x, specBaseY - bh + 1, 4, bh, true);
+        } else {
+            gfx.setPixel(x + 1, specBaseY, true);
+        }
     }
 }
 
@@ -1440,39 +1607,94 @@ void AppAudio::renderM3eView1(GfxCanvas& gfx, const SensorSnapshot& snap, const 
                       : (zh ? "舒展黑胶" : "VINYL");
     gfx.drawTextMixClipped(pillW + 10, 4, tpx - (pillW + 12), title, true);
 
-    // Ø42 sprawling vinyl at left (R=21, cx=28, cy=39)
+    // Ø42 sprawling vinyl at left (R=21, cx=28, cy=39) — #FW-38A: true 4-level L1 disc + L2 grooves + L3 hub!
+    const bool g4 = gfx.grayEnabled();
     const int cx = 28, cy = 39;
     const float R = 21.0f;
-    M3eKit::drawCircleFill(gfx, cx, cy, R + 1.6f, false);
-    M3eKit::drawCircleFill(gfx, cx, cy, R, true);
-    gfx.drawCircle(cx, cy, 19, false);
-    gfx.drawCircle(cx, cy, 16, false);
-    gfx.drawCircle(cx, cy, 13, false);
-    for (int k = 0; k < 4; ++k) {
-        const float a0 = vinylAngle_ + k * 1.5707963f;
-        for (int s = 0; s < 4; ++s) {
-            const float rr = 11.5f + s * 2.0f;
-            for (int d = 0; d < 26; d += 2) {
-                const float a = a0 + d * 0.02f;
-                gfx.setPixel(cx + static_cast<int>(lroundf(cosf(a) * rr)),
-                             cy + static_cast<int>(lroundf(sinf(a) * rr)),
-                             (s & 1) == 0);
+    if (g4) {
+        for (int dy = -21; dy <= 21; ++dy) {
+            for (int dx = -21; dx <= 21; ++dx) {
+                if (dx * dx + dy * dy <= 441) gfx.setPixelGray(cx + dx, cy + dy, GfxCanvas::GRAY_1);
             }
         }
+        gfx.drawCircleGray(cx, cy, 21, GfxCanvas::GRAY_2);
+        gfx.drawCircleGray(cx, cy, 17, GfxCanvas::GRAY_2);
+        gfx.drawCircleGray(cx, cy, 13, GfxCanvas::GRAY_2);
+        // Rotating specular glint arcs
+        for (int k = 0; k < 2; ++k) {
+            const float a0 = vinylAngle_ + k * 3.1415926f;
+            for (int d = 0; d < 18; ++d) {
+                const float a = a0 + d * 0.032f;
+                gfx.setPixelGray(cx + static_cast<int>(lroundf(cosf(a) * 15.0f)),
+                                 cy + static_cast<int>(lroundf(sinf(a) * 15.0f)), GfxCanvas::GRAY_3);
+            }
+        }
+        for (int dy = -6; dy <= 6; ++dy) {
+            for (int dx = -6; dx <= 6; ++dx) {
+                if (dx * dx + dy * dy <= 36) gfx.setPixelGray(cx + dx, cy + dy, GfxCanvas::GRAY_3);
+            }
+        }
+        M3eKit::drawCircleFill(gfx, cx, cy, 1.8f, false);
+        const float armA = 2.35f - tonearmLerp_ * 0.28f;
+        const int ax = cx + 22 + static_cast<int>(lroundf(cosf(armA) * 22.0f));
+        const int ay = cy - 22 + static_cast<int>(lroundf(sinf(armA) * 22.0f));
+        gfx.drawLineGray(cx + 22, cy - 23, ax, ay, GfxCanvas::GRAY_3);
+        M3eKit::drawCircleFill(gfx, cx + 22, cy - 23, 2.4f, true);
+        M3eKit::drawCircleFill(gfx, ax, ay, 1.6f, true);
+    } else {
+        M3eKit::drawCircleFill(gfx, cx, cy, R + 1.6f, false);
+        M3eKit::drawCircleFill(gfx, cx, cy, R, true);
+        gfx.drawCircle(cx, cy, 19, false);
+        gfx.drawCircle(cx, cy, 16, false);
+        gfx.drawCircle(cx, cy, 13, false);
+        for (int k = 0; k < 4; ++k) {
+            const float a0 = vinylAngle_ + k * 1.5707963f;
+            for (int s = 0; s < 4; ++s) {
+                const float rr = 11.5f + s * 2.0f;
+                for (int d = 0; d < 26; d += 2) {
+                    const float a = a0 + d * 0.02f;
+                    gfx.setPixel(cx + static_cast<int>(lroundf(cosf(a) * rr)),
+                                 cy + static_cast<int>(lroundf(sinf(a) * rr)),
+                                 (s & 1) == 0);
+                }
+            }
+        }
+        M3eKit::drawCircleFill(gfx, cx, cy, 7.0f, true);
+        gfx.drawCircle(cx, cy, 7, true);
+        M3eKit::drawCircleFill(gfx, cx, cy, 1.8f, false);
+        const float armA = 2.35f - tonearmLerp_ * 0.28f;
+        const int ax = cx + 22 + static_cast<int>(lroundf(cosf(armA) * 22.0f));
+        const int ay = cy - 22 + static_cast<int>(lroundf(sinf(armA) * 22.0f));
+        gfx.drawLine(cx + 22, cy - 23, ax, ay, true);
+        M3eKit::drawCircleFill(gfx, cx + 22, cy - 23, 2.4f, true);
+        M3eKit::drawCircleFill(gfx, ax, ay, 1.6f, true);
     }
-    M3eKit::drawCircleFill(gfx, cx, cy, 7.0f, true);
-    gfx.drawCircle(cx, cy, 7, true);
-    M3eKit::drawCircleFill(gfx, cx, cy, 1.8f, false);
-    // Tonearm
-    const float armA = 2.35f - tonearmLerp_ * 0.28f;
-    const int ax = cx + 22 + static_cast<int>(lroundf(cosf(armA) * 22.0f));
-    const int ay = cy - 22 + static_cast<int>(lroundf(sinf(armA) * 22.0f));
-    gfx.drawLine(cx + 22, cy - 23, ax, ay, true);
-    M3eKit::drawCircleFill(gfx, cx + 22, cy - 23, 2.4f, true);
-    M3eKit::drawCircleFill(gfx, ax, ay, 1.6f, true);
 
-    // FW-19 shared 3-slot lyric stage (350ms slide + 50% Bayer neighbors + solid active)
+    // FW-19 shared 3-slot lyric stage (true 4-level gray in 4-GRAY, Bayer in 1-bit)
     if (drawVinylLyricStage(gfx, 58, 16, 190, 47, nowMs)) return;
+
+    // #FW-38B Snowflake ThreeDotsAnimation: during instrumental interlude / no active lyric line,
+    // render 3 elegant breathing dots cycling L1 -> L2 -> L3 -> L1 in the center of the right lyric stage!
+    if (g4 && !hasText_ && !hasLyric_) {
+        const char* trk = (snap.mediaValid && snap.mediaTitle[0]) ? snap.mediaTitle
+                        : (live ? (zh ? "纯音乐 · 间奏" : "INSTRUMENTAL") : (zh ? "等待桌面音频" : "AUDIO STANDBY"));
+        const int tw = gfx.measureTextMix(trk);
+        if (tw <= 182) gfx.drawTextMixGray(62 + (182 - tw) / 2, 22, trk, GfxCanvas::GRAY_2);
+        else           gfx.drawTextMixEllipsisGray(62, 22, 182, trk, GfxCanvas::GRAY_2);
+        const float phase = fmodf(static_cast<float>(nowMs) * 0.0024f, 3.0f);
+        const int cxDots = 153;
+        const int cyDots = 43;
+        for (int i = 0; i < 3; ++i) {
+            float d = fabsf(phase - static_cast<float>(i));
+            if (d > 1.5f) d = 3.0f - d;
+            const uint8_t lv = (d < 0.45f) ? GfxCanvas::GRAY_3
+                             : ((d < 0.95f) ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_1);
+            const int rDot = (d < 0.45f) ? 3 : 2;
+            gfx.fillRoundRectGray(cxDots + (i - 1) * 14 - rDot, cyDots - rDot, rDot * 2 + 1, rDot * 2 + 1, rDot, lv);
+        }
+        M3eKit::drawText35RightHalo(gfx, "OK:NEXT VIEW", 247, 58, true, 4);
+        return;
+    }
     // Right 3-slot lyrics: prev line, current inverse capsule, next line
     char l0[64], l1[64], l2[64];
     if (snap.mediaValid) {
@@ -1495,8 +1717,8 @@ void AppAudio::renderM3eView1(GfxCanvas& gfx, const SensorSnapshot& snap, const 
         // current line inverse capsule (x=62..248, y=30..46, h=16)
         M3eKit::drawPillFilled(gfx, 64, 30, 184, 16, true, true);
         int w1 = gfx.measureTextMix(l1);
-        if (w1 <= 176) gfx.drawTextMixClipped(68, 33, 176, l1, false);
-        else gfx.drawTextMixClipped(68, 33, 176, l1, false);
+        if (w1 <= 176) gfx.drawTextMix(64 + (184 - w1) / 2, 33, l1, false); // #FW-38A: true centered fix!
+        else           gfx.drawTextMixEllipsis(68, 33, 176, l1, false);
         // next line
         int w2 = gfx.measureTextMix(l2);
         if (w2 <= 186) gfx.drawTextMix(64 + (186 - w2) / 2, 49, l2, true);

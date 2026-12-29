@@ -10,6 +10,10 @@ export interface ConfigBackupPayload {
     uiTheme?: number;
     pageAnimMode?: number;
     rhineBootAnim?: boolean;
+    bootSfxEn?: boolean;
+    ballastAgingEn?: boolean;
+    ballastAgingFreq?: number;
+    wakeAnimMode?: number;
     clock24h?: boolean;
     lang?: number;
     wheelSwap?: number;
@@ -61,6 +65,10 @@ export function buildConfigBackup(status: DeviceStatus): ConfigBackupPayload {
       uiTheme: status.uiTheme,
       pageAnimMode: status.pageAnimMode,
       rhineBootAnim: status.rhineBootAnim,
+      bootSfxEn: status.bootSfxEn,
+      ballastAgingEn: status.ballastAgingEn,
+      ballastAgingFreq: status.ballastAgingFreq,
+      wakeAnimMode: status.wakeAnimMode,
       clock24h: status.clock24h,
       lang: status.lang,
       wheelSwap: status.wheelSwap,
@@ -172,6 +180,10 @@ export function backupToSettingsParams(payload: ConfigBackupPayload): Record<str
   if (typeof s.uiTheme === 'number') out.uiTheme = s.uiTheme;
   if (typeof s.pageAnimMode === 'number') out.pageAnimMode = s.pageAnimMode;
   if (typeof s.rhineBootAnim === 'boolean') out.rhineBootAnim = s.rhineBootAnim ? 1 : 0;
+  if (typeof s.bootSfxEn === 'boolean') out.bootSfxEn = s.bootSfxEn ? 1 : 0;
+  if (typeof s.ballastAgingEn === 'boolean') out.ballastAgingEn = s.ballastAgingEn ? 1 : 0;
+  if (typeof s.ballastAgingFreq === 'number') out.ballastAgingFreq = Math.max(0, Math.min(3, Math.round(s.ballastAgingFreq)));
+  if (typeof s.wakeAnimMode === 'number') out.wakeAnimMode = s.wakeAnimMode ? 1 : 0;
   if (typeof s.clock24h === 'boolean') out.clock24h = s.clock24h ? 1 : 0;
   if (typeof s.lang === 'number') out.lang = s.lang;
   if (typeof s.wheelSwap === 'number') out.wheelSwap = s.wheelSwap;
@@ -179,7 +191,7 @@ export function backupToSettingsParams(payload: ConfigBackupPayload): Record<str
   if (typeof s.minB === 'number') out.autoMin = s.minB;
   if (typeof s.maxB === 'number') out.autoMax = s.maxB;
   if (typeof s.manualLevel === 'number') out.manualLevel = s.manualLevel;
-  if (typeof s.buzVol === 'number') out.buzVol = s.buzVol;
+  if (typeof s.buzVol === 'number') out.buzVol = Math.max(0, Math.min(8, Math.round(s.buzVol)));
   if (typeof s.buzClick === 'boolean') out.buzClick = s.buzClick ? 1 : 0;
   if (typeof s.dndMute === 'boolean') out.dndMute = s.dndMute ? 1 : 0;
   if (typeof s.sitMin === 'number') out.sitMin = s.sitMin;

@@ -17,15 +17,27 @@ export const VFD_WIDTH = 253;
 export const VFD_HEIGHT = 63;
 export const VFD_BANDS = 8;
 export const VFD_FB_BYTES = VFD_BANDS * VFD_WIDTH; // 2024
+export const VFD_FB2_BYTES = VFD_FB_BYTES * 2;     // 4048 ([MSB 2024B][LSB 2024B])
 export const VM_HEADER_BYTES = 8;
 export const VM_MAGIC_0 = 0x56; // 'V'
 export const VM_MAGIC_1 = 0x4d; // 'M'
+export const VM_FLAG_DIFF = 0x01;
+export const VM_FLAG_GRAY2 = 0x10; // #FW-36: 2-bit true 4-level grayscale payload
+
+// Little-endian ABGR packed 32-bit 505nm phosphor palette (#04100d / #135847 / #26a686 / #3cf2c2)
+export const VFD_GRAY4_PALETTE_U32 = new Uint32Array([
+  0xff0d1004, // L0: #04100d
+  0xff475813, // L1: #135847
+  0xff86a626, // L2: #26a686
+  0xffc2f23c, // L3: #3cf2c2
+]);
 
 export interface DecodedVmPacket {
   flags: number;
   dtMs: number;
   seq: number;
   wireBytes: number;
+  isGray2: boolean;
 }
 
 /**
@@ -107,19 +119,48 @@ export function decodeXorRle(
 }
 
 /**
- * Stateful VM stream decoder shared across Wi-Fi WebSocket and future USB Serial bridge.
+ * Stateful VM stream decoder shared across Wi-Fi WebSocket and USB Serial bridges.
+ * Supports both legacy 1-bit frames (flags 0x00/0x01, 2024B) and #FW-36 2-bit true
+ * 4-level grayscale frames (flags 0x10/0x11, 4048B = [MSB 2024B][LSB 2024B]).
  */
 export class VmStreamDecoder {
-  private fb: Uint8Array = new Uint8Array(VFD_FB_BYTES);
+  private fb: Uint8Array = new Uint8Array(VFD_FB2_BYTES);
   private hasBase = false;
+  private gray2Mode = false;
 
   reset(): void {
     this.fb.fill(0);
     this.hasBase = false;
+    this.gray2Mode = false;
   }
 
   get framebuffer(): Uint8Array {
-    return this.fb;
+    return this.gray2Mode ? this.fb : this.fb.subarray(0, VFD_FB_BYTES);
+  }
+
+  get isGray2(): boolean {
+    return this.gray2Mode;
+  }
+
+  /**
+   * Unpacks the latest decoded frame into per-pixel grayscale levels (0..3, length 253*63).
+   */
+  toGrayLevels(out: Uint8Array = new Uint8Array(VFD_WIDTH * VFD_HEIGHT)): Uint8Array {
+    for (let y = 0; y < VFD_HEIGHT; y++) {
+      const bandOff = (y >> 3) * VFD_WIDTH;
+      const bit = 7 - (y & 7);
+      const rowOff = y * VFD_WIDTH;
+      for (let x = 0; x < VFD_WIDTH; x++) {
+        const m = (this.fb[bandOff + x] >>> bit) & 1;
+        if (this.gray2Mode) {
+          const l = (this.fb[VFD_FB_BYTES + bandOff + x] >>> bit) & 1;
+          out[rowOff + x] = (m << 1) | l;
+        } else {
+          out[rowOff + x] = m ? 3 : 0;
+        }
+      }
+    }
+    return out;
   }
 
   applyPacket(raw: Uint8Array): DecodedVmPacket | null {
@@ -131,16 +172,38 @@ export class VmStreamDecoder {
 
     if (flags === 0) {
       if (raw.byteLength !== VM_HEADER_BYTES + VFD_FB_BYTES) return null;
-      this.fb.set(raw.subarray(VM_HEADER_BYTES, VM_HEADER_BYTES + VFD_FB_BYTES));
+      this.fb.set(raw.subarray(VM_HEADER_BYTES, VM_HEADER_BYTES + VFD_FB_BYTES), 0);
+      this.fb.fill(0, VFD_FB_BYTES);
       this.hasBase = true;
-      return { flags, dtMs, seq, wireBytes: raw.byteLength };
+      this.gray2Mode = false;
+      return { flags, dtMs, seq, wireBytes: raw.byteLength, isGray2: false };
     }
-    if (flags === 1) {
-      if (!this.hasBase) return null;
-      const next = decodeXorRle(this.fb, raw, VM_HEADER_BYTES, raw.byteLength, VFD_FB_BYTES);
+    if (flags === VM_FLAG_DIFF) {
+      if (!this.hasBase || this.gray2Mode) return null;
+      const next = decodeXorRle(
+        this.fb.subarray(0, VFD_FB_BYTES),
+        raw,
+        VM_HEADER_BYTES,
+        raw.byteLength,
+        VFD_FB_BYTES,
+      );
+      if (!next) return null;
+      this.fb.set(next, 0);
+      return { flags, dtMs, seq, wireBytes: raw.byteLength, isGray2: false };
+    }
+    if (flags === VM_FLAG_GRAY2) {
+      if (raw.byteLength !== VM_HEADER_BYTES + VFD_FB2_BYTES) return null;
+      this.fb.set(raw.subarray(VM_HEADER_BYTES, VM_HEADER_BYTES + VFD_FB2_BYTES), 0);
+      this.hasBase = true;
+      this.gray2Mode = true;
+      return { flags, dtMs, seq, wireBytes: raw.byteLength, isGray2: true };
+    }
+    if (flags === (VM_FLAG_GRAY2 | VM_FLAG_DIFF)) {
+      if (!this.hasBase || !this.gray2Mode) return null;
+      const next = decodeXorRle(this.fb, raw, VM_HEADER_BYTES, raw.byteLength, VFD_FB2_BYTES);
       if (!next) return null;
       this.fb = next;
-      return { flags, dtMs, seq, wireBytes: raw.byteLength };
+      return { flags, dtMs, seq, wireBytes: raw.byteLength, isGray2: true };
     }
     return null;
   }
@@ -148,19 +211,21 @@ export class VmStreamDecoder {
 
 /**
  * Encodes a complete VM packet (used by unit tests and mock senders).
+ * When `gray2 === true`, `cur` must be `VFD_FB2_BYTES` (4048B = [MSB][LSB]).
  */
 export function buildVmPacket(
   cur: Uint8Array,
   seq: number,
   prev: Uint8Array | null = null,
   dtMs = 0,
+  gray2 = false,
 ): Uint8Array {
-  let flags = 0;
+  let flags = gray2 ? VM_FLAG_GRAY2 : 0;
   let payload: Uint8Array = cur;
   if (prev && prev.length === cur.length) {
     const diff = encodeXorRle(prev, cur);
     if (diff) {
-      flags = 1;
+      flags |= VM_FLAG_DIFF;
       payload = diff;
     }
   }
@@ -178,15 +243,52 @@ export function buildVmPacket(
 }
 
 /**
- * Unrolled MSB-top 8-row band blitter matching GP1247AI framebuffer & web_ui.h.
- * Bit 7 (0x80) maps to top row y0, bit 0 (0x01) maps to bottom row y0+7 (band 7 stops at y=62).
+ * Unrolled MSB-top 8-row band blitter for 1-bit or 2-bit true 4-level grayscale frames.
+ * When `fb.length >= VFD_FB2_BYTES` (or `isGray2 === true`), reads `[MSB][LSB]` planes and
+ * maps `(msb << 1) | lsb` onto the 4-level 505nm phosphor palette.
  */
 export function blitFramebufferToU32(
   fb: Uint8Array,
   u32: Uint32Array,
   colOn: number,
   colOff: number,
+  isGray2 = false,
+  palette: Uint32Array = VFD_GRAY4_PALETTE_U32,
 ): void {
+  if (isGray2 && fb.length >= VFD_FB2_BYTES) {
+    for (let b = 0; b < VFD_BANDS - 1; b++) {
+      const srcOff = b * VFD_WIDTH;
+      const base = (b << 3) * VFD_WIDTH;
+      for (let x = 0; x < VFD_WIDTH; x++) {
+        const m = fb[srcOff + x];
+        const l = fb[VFD_FB_BYTES + srcOff + x];
+        const p = base + x;
+        u32[p] = palette[((m >> 6) & 2) | ((l >> 7) & 1)];
+        u32[p + VFD_WIDTH] = palette[((m >> 5) & 2) | ((l >> 6) & 1)];
+        u32[p + VFD_WIDTH * 2] = palette[((m >> 4) & 2) | ((l >> 5) & 1)];
+        u32[p + VFD_WIDTH * 3] = palette[((m >> 3) & 2) | ((l >> 4) & 1)];
+        u32[p + VFD_WIDTH * 4] = palette[((m >> 2) & 2) | ((l >> 3) & 1)];
+        u32[p + VFD_WIDTH * 5] = palette[((m >> 1) & 2) | ((l >> 2) & 1)];
+        u32[p + VFD_WIDTH * 6] = palette[(m & 2) | ((l >> 1) & 1)];
+        u32[p + VFD_WIDTH * 7] = palette[((m & 1) << 1) | (l & 1)];
+      }
+    }
+    const srcOff = 7 * VFD_WIDTH;
+    const base = 56 * VFD_WIDTH;
+    for (let x = 0; x < VFD_WIDTH; x++) {
+      const m = fb[srcOff + x];
+      const l = fb[VFD_FB_BYTES + srcOff + x];
+      const p = base + x;
+      u32[p] = palette[((m >> 6) & 2) | ((l >> 7) & 1)];
+      u32[p + VFD_WIDTH] = palette[((m >> 5) & 2) | ((l >> 6) & 1)];
+      u32[p + VFD_WIDTH * 2] = palette[((m >> 4) & 2) | ((l >> 5) & 1)];
+      u32[p + VFD_WIDTH * 3] = palette[((m >> 3) & 2) | ((l >> 4) & 1)];
+      u32[p + VFD_WIDTH * 4] = palette[((m >> 2) & 2) | ((l >> 3) & 1)];
+      u32[p + VFD_WIDTH * 5] = palette[((m >> 1) & 2) | ((l >> 2) & 1)];
+      u32[p + VFD_WIDTH * 6] = palette[(m & 2) | ((l >> 1) & 1)];
+    }
+    return;
+  }
   for (let b = 0; b < VFD_BANDS - 1; b++) {
     const srcOff = b * VFD_WIDTH;
     const base = (b << 3) * VFD_WIDTH;

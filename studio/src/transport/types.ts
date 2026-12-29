@@ -60,7 +60,16 @@ export interface DeviceStatus {
   radarSleep?: boolean;
   radarSec?: number;
   clock24h?: boolean;
+  tzSec?: number;
+  liveCloudsOk?: boolean;
+  liveCloudsAgeSec?: number;
   uiTheme?: number;
+  grayMode?: number;
+  bamHz?: number;
+  bootSfxEn?: boolean;
+  ballastAgingEn?: boolean;
+  ballastAgingFreq?: number;
+  wakeAnimMode?: number;
   pageAnimMode?: number;
   rhineBootAnim?: boolean;
   wheelSwap?: number;
@@ -132,6 +141,8 @@ export interface DeviceStatus {
   wxHum?: number;
   wxCity?: string;
   wxCode?: number;
+  wxDemo?: number;
+  wxDemoKey?: string;
   wxSrc?: number;
   wxActiveSrc?: number;
   wxErr?: string;
@@ -159,15 +170,17 @@ export interface DeviceStatus {
 }
 
 export interface VfdFramePacket {
-  /** Decoded full 2024-byte framebuffer (8 bands × 253 columns). */
+  /** Decoded framebuffer: 2024B (1-bit) or 4048B ([MSB][LSB] 2-bit true grayscale). */
   framebuffer: Uint8Array;
   seq: number;
   /** Device-side delta ms since previous frame (header byte 3). */
   dtMs: number;
   /** Raw wire packet size in bytes (including 8-byte VM header). */
   wireBytes: number;
-  /** 0 = full raw 2024B, 1 = XOR + skip/lit RLE diff. */
+  /** 0x00=1-bit full, 0x01=1-bit diff, 0x10=2-bit gray full, 0x11=2-bit gray diff. */
   flags: number;
+  /** True when framebuffer contains [MSB 2024B][LSB 2024B] 4-level grayscale planes. */
+  isGray2?: boolean;
   receivedAt: number;
 }
 

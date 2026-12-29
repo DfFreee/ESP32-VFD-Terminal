@@ -32,10 +32,13 @@ tests/_sandbox/
 
 # --- Rebuildable binaries & bundles (distribute via GitHub Releases) ---
 studio/release_exe/
+studio/release-portable/
 studio/src-tauri/target/
 studio/src-tauri/resources/
 firmware/release/bin/
 firmware/release/*.exe
+firmware_plugins/**/.pio/
+firmware_plugins/**/release/
 *.exe
 *.dll
 *.msi
@@ -52,6 +55,7 @@ config.json
 companion/config.json
 state.json
 *.state.json
+studio/.companion-state.json
 .win_notify_state.json
 sensors.json
 *secret*

@@ -9,10 +9,10 @@
 // ============================================================================
 // V3.4 LAN Edge-Offload & Zero-Glitch Automatic Failover Engine (Zero Heap!)
 // Dedicated UDP Port 4211 (zero collision with AppPcMon UDP 4210):
-//   - Uplink  (ESP32 -> urn220e:4211, 30Hz, 24B):
+//   - Uplink  (ESP32 -> LAN host:4211, 30Hz, 24B):
 //       [0xAA, 0x55, 0x10, 18, 0, payload(18B), crc8]
 //       Carries appId, subMode, flags(wave/tide/lang), tiltX/Y(=0), tide, time, seq
-//   - Downlink (urn220e -> ESP32:4211, 25-30Hz, ~300-600B single UDP packet):
+//   - Downlink (LAN host -> ESP32:4211, 25-30Hz, ~300-600B single UDP packet):
 //       [0xAA, 0x55, 0x05, lenL, lenH, targetApp, encType, seqL, seqH, data..., crc8]
 //       encType: 0=RAW(2048B), 1=PackBits Key, 2=PackBits XOR-Delta, 3=KeepAlive/Identical
 //   - Failover Watchdog:

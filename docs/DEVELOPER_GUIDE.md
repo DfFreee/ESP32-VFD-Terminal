@@ -217,3 +217,20 @@ public:
   - 开发调试：`cd studio && npm install && npm run dev`，构建测试命令见 [studio/README.md](../studio/README.md)。
 - **定制外壳和 15° 底座**：
   - 如果你换了不同厚度的亚克力、不同脚长的 Type-C 接口，或者想改底座倾角，直接打开 [enclosure/generate_enclosure.py](../enclosure/generate_enclosure.py) 调整顶部的机械参数并重新运行 Python 脚本，就能自动重新导出 `.dxf` 激光切割图、`.stl` 3D 打印底座以及网页 3D 装配预览！
+
+---
+
+### 5. 三层开源扩展与插件开发（4 级灰度画布 + `ota_1` 独立插件槽）
+
+1. **本地卡片插件（`studio/plugins/cards/`）**
+   - 无需改固件或重编译桌面端，放入一份 `*.json` 清单（支持 `http_json` 声明式字段提取，或 `script` 调用 `node`/`python`/`powershell` 输出末尾 JSON 行），启用后按间隔自动推送到日常简报 `S1..S4` 槽位。
+2. **原生 4 级灰度画布直推与硬件按键回传（`/v1` Open API）**
+   - 通过 `POST http://127.0.0.1:41740/v1/canvas/frame` 推送 `253×63` 的 2-bit 帧（支持 `4,048 B` 原始 `[MSB 2024B][LSB 2024B]`、JSON `gray2_b64`、或 `15,939 B` `0..3` 像素数组），同时 `GET /v1/input/events?since=<seq>` 轮询硬件三向拨轮与侧键事件。
+   - **安全看门狗**：超过 `5 秒` 未收到新帧自动释放接管并恢复时钟页面；长按 `SW2` 侧键或调用 `POST /v1/canvas/release` 亦可随时退出。零依赖 Python 示范见 [studio/examples/vfd_snake_gray4.py](../studio/examples/vfd_snake_gray4.py)。
+3. **4MB 离线独立插件槽（`ota_1` 分区，`0x410000`）**
+   - **分区边界**：`app0` (`ota_0`) 位于 `0x10000`（4MB），`app1` (`ota_1`) 位于 `0x410000`（4MB），绝不动 `nvs`（`0x9000`）与 `spiffs`（`0x810000`）。
+   - **开发与三重防砖规范**：
+     1. 写入/上传阶段仅校验 `0xE9` 镜像魔数与 `esp_app_desc_t` 合法性，流式上传中途断电绝不修改引导区；
+     2. **必须在插件 `setup()` 第一行、任何外设初始化之前**调用 `esp_ota_set_boot_partition(ota0)`，确保任何异常复位、断电重开或长按侧键重启都自动回到主固件 `app0`；
+     3. Studio 内置 USB 1 秒救砖命令，仅向 `0xE000` 写入 8KB `boot_app0` 引导区即可恢复主系统。
+   - **完整示范工程**：参考 [firmware_plugins/life_gray4/](../firmware_plugins/life_gray4/)（4 级余晖生命游戏，编译后约 `284 KB`）。

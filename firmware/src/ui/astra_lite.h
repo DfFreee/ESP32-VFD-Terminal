@@ -183,13 +183,44 @@ public:
                     const float maxS = static_cast<float>(tw - (boxW - 12) + 2);
                     if (scrollPx_ > maxS) scrollPx_ = 0.0f;
                 }
-                gfx.drawTextMixClipped(boxX + 6, py + 1, boxW - 12, text_, false);
-                if (tw > boxW - 12) gfx.drawTextMix(boxX + 6 - static_cast<int>(scrollPx_), py + 1, text_, false);
+                gfx.drawTextMixClipped(boxX + 6 - static_cast<int>(scrollPx_), py + 1, boxW - 12, text_, false);
             }
             return;
         }
 
-        // FW-11 M3E solid bright capsule + black text + 1px pure-black outer moat
+        // #FW-38B Snowflake-style centered Dynamic Island capsule popup (M3E + 4-GRAY)!
+        if (gfx.grayEnabled()) {
+            const int h = alertMode_ ? 14 : 13;
+            const int r = h / 2;
+            const int dotPad = alertMode_ ? 0 : 7;
+            const int boxW = (tw + 16 + dotPad > GfxCanvas::W - 8) ? (GfxCanvas::W - 8) : (tw + 16 + dotPad);
+            const int boxX = (GfxCanvas::W - boxW) / 2;
+            // Subtle L0 breathing moat around the floating island
+            gfx.fillRoundRectGray(boxX - 2, py - 1, boxW + 4, h + 2, r + 1, GfxCanvas::GRAY_0);
+            if (alertMode_) {
+                // High-priority alert: blazing L3 capsule + razor-sharp L0 black text
+                gfx.fillRoundRectGray(boxX, py, boxW, h, r, GfxCanvas::GRAY_3);
+                int textX = boxX + 8;
+                if (tw > maxInner) {
+                    if (ageMs > 900UL) {
+                        scrollPx_ += dt * 26.0f;
+                        const float maxS = static_cast<float>(tw - maxInner + 18);
+                        if (scrollPx_ > maxS) scrollPx_ = 0.0f;
+                    }
+                    textX -= static_cast<int>(scrollPx_);
+                }
+                gfx.drawTextMixClipped(textX, py + (h - 10) / 2, boxW - 16, text_, false);
+            } else {
+                // Standard Dynamic Island: soft L1 capsule + crisp L2 1px outline + L3 status dot & text
+                gfx.fillRoundRectGray(boxX, py, boxW, h, r, GfxCanvas::GRAY_1);
+                gfx.drawRoundRectGray(boxX, py, boxW, h, r, GfxCanvas::GRAY_2);
+                gfx.fillRectGray(boxX + 6, py + h / 2 - 1, 3, 3, GfxCanvas::GRAY_3);
+                gfx.drawTextMixClippedGray(boxX + 12, py + (h - 10) / 2, boxW - 18, text_, GfxCanvas::GRAY_3);
+            }
+            return;
+        }
+
+        // FW-11 M3E solid bright capsule + black text + 1px pure-black outer moat (1-bit fallback)
         if (alertMode_) {
             const int boxW = (tw + 14 > GfxCanvas::W - 4) ? (GfxCanvas::W - 4) : (tw + 14);
             const int boxX = (GfxCanvas::W - boxW) / 2;

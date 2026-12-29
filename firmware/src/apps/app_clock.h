@@ -3,10 +3,10 @@
 #include "ui/vfd_tube_fx.h"
 
 // ============================================================================
-// FW-20 Dynamic Weather Desk Clock 2.0 — 3 curated dials per theme
-//   - Short-press OK cycles cfg.clockStyle 0..2 (boot default 0, legacy NVS >2 -> 0):
-//       M3E: 1/3 气象表盘 WEATHER / 2/3 大字表盘 MINIMAL / 3/3 双域气候 DUAL CLIMATE
-//       Rhine: 1/3 纵轴标准 AXIS STD / 2/3 科室铭牌 SECTION / 3/3 气候档案 CLIMATE
+// FW-20 Dynamic Weather Desk Clock 2.0 — M3E 4 dials / Rhine 3 dials
+//   - Short-press OK cycles dials (boot default 0; switching to Rhine clamps >2 -> 0):
+//       M3E (4):   1/4 天气时钟 WEATHER / 2/4 极简秒环 MINIMAL RING / 3/4 桌面看板 DESK PANEL / 4/4 实时地球 LIVE EARTH
+//       Rhine (3): 1/3 翻页时钟 FLIP CLOCK / 2/3 实时地球 LIVE EARTH / 3/3 桌面看板 DESK PANEL
 //   - Unified 12H/24H follows cfg.clock24h (WebUI/Astra switch) for all 3 dials
 //   - Subtle top-left '<' affordance hinting Minus-One Screen on LEFT
 //   - Top-right unified Sun & Moon + wind-driven drifting parallax clouds
@@ -33,6 +33,38 @@ public:
 
     // External test trigger (e.g. WebUI or verification script)
     void triggerTestLightning(uint32_t nowMs, int16_t forceX = -1);
+    // #FW-43: lightweight live PC telemetry provider for dual-theme 3/3 desk dashboards
+    using PcDashGetter = void (*)(uint32_t nowMs, bool& connected, uint8_t& cpuPct, uint8_t& gpuPct,
+                                  uint8_t& gpuTempC, uint8_t* cpuSpark, uint8_t* gpuSpark, uint8_t& sparkN);
+    static void setPcDashGetter(PcDashGetter fn) { pcDashGetter_ = fn; }
+    static PcDashGetter pcDashGetter_;
+    // #FW-44: restrained short EMP trigger for real thunderstorm lightning bolts
+    using ShortEmpFn = void (*)(float strength);
+    static void setShortEmpTrigger(ShortEmpFn fn) { shortEmpFn_ = fn; }
+    static ShortEmpFn shortEmpFn_;
+    // #FW-44: rising-edge callback when PC monitor transitions offline -> online while on Clock
+    using PcAutoDashFn = void (*)(void);
+    static void setPcAutoDashCallback(PcAutoDashFn fn) { pcAutoDashFn_ = fn; }
+    static PcAutoDashFn pcAutoDashFn_;
+    // #FW-44: exact single-digit bounding box registered each frame for strict aging isolation
+    struct DigitRect {
+        int16_t x0 = -1, y0 = -1, x1 = -1, y1 = -1;
+        DigitRect() = default;
+        DigitRect(int16_t a, int16_t b, int16_t c, int16_t d) : x0(a), y0(b), x1(c), y1(d) {}
+    };
+    DigitRect lastAgingDigitRect() const { return agingDigitRect_; }
+    // #FW-39: runtime-only weather FX demo preview (ZERO NVS writes!)
+    void setRuntimeWxDemo(uint8_t id) { runtimeWxDemo_ = (id <= 21) ? id : 0; lastFxWmo_ = 255; wxBlend_ = 1.0f; }
+    uint8_t runtimeWxDemo() const { return runtimeWxDemo_; }
+    static uint8_t wxDemoIdFromKey(const char* key);
+    static const char* wxDemoKeyFromId(uint8_t id);
+    // #FW-45: live satellite cloud buffer (256x128 2-bit = 8,192 B PSRAM, zero Flash writes)
+    static bool setLiveEarthClouds(const uint8_t* data, size_t len, uint32_t nowMs);
+    static bool liveEarthCloudsOk(uint32_t nowMs);
+    static uint32_t liveEarthCloudsAgeSec(uint32_t nowMs);
+    // #FW-45: host render helper to inspect timezone central meridian mapping
+    static float earthLonForTzSec(int32_t tzSec);
+
     // FW-12: legacy temp micro-badge overlay accessor (host audit sheet F07 compatibility)
     void setTempBadgeDial(bool on) { tempBadgeDial_ = on ? 1u : 0u; }
 
@@ -118,6 +150,12 @@ private:
                            const uint8_t nextD[6], const float prog[6], bool colonOn, const char* ampm,
                            bool mode12h, bool hasWx, bool fxEnabled, uint32_t nowMs,
                            int shiftX, int shiftY);
+    // #FW-45: M3E 4/4 Live Geostationary Earth dial
+    void renderM3eEarth(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,
+                        uint8_t effWmo, bool effDay, float effTemp, uint8_t effHum, uint8_t effBft,
+                        const uint8_t nextD[6], const float prog[6], bool colonOn, const char* ampm,
+                        bool mode12h, bool hasWx, bool fxEnabled, uint32_t nowMs,
+                        int shiftX, int shiftY);
 
     // FW-04 PS three-layer depth weather clock (dial 0)
     struct HeroLayout {
@@ -187,7 +225,14 @@ private:
     int16_t boltX_ = 128;
     int8_t empTarget_ = -1; // -1=none, 0..3=HHMM, 4..5=SS, 6=colon, 7=left text
     uint8_t tempBadgeDial_ = 0;        // FW-09: OK_SHORT dual dial (0=pure, 1=temp micro-badge)
+    uint8_t runtimeWxDemo_ = 0;        // #FW-39: runtime-only weather preview (0=off/live, no NVS write)
+    bool pcWasConnected_ = false;      // #FW-44: rising-edge offline->online auto-jump to 3/3 dashboard
+    uint32_t lastEmpBoltMs_ = 0;       // #FW-44: deduplicate one short EMP per lightning strike
+    DigitRect agingDigitRect_{};       // #FW-44: exact single big-digit box for isolated ballast aging
+    uint8_t lastSecSeen_ = 255;        // #FW-39: 60FPS smooth 60s ring sub-second anchor
+    uint32_t secAnchorMs_ = 0;
     uint8_t activeDial_ = 0;           // FW-13: only dial 0 steps/draws snow piles & slides
+    uint32_t dial1EnterMs_ = 0;        // #FW-40: 280ms elastic 60s ring expand on entering Dial 1
     uint8_t wormPrevDial_ = 255;       // FW-33: RL-02/RL-03 3-dot Worm liquid bridge state
     uint8_t wormFromDial_ = 0;
     uint32_t wormDialStartMs_ = 0;

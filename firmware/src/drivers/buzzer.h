@@ -73,17 +73,20 @@ public:
     bool muted() const { return muted_; }
     bool clickEnabled() const { return clickEnabled_; }
 
-    // Short effects (respect volume / DND mute)
-    void playClick();                        // 2700 Hz, 4 ms wheel click
-    void playConfirmBeep();                  // very light confirmation blip
-    void playLevelPreview();                 // menu volume browse audition tick
-    void playArcPulse(uint8_t intensity);    // VfdTubeFx spark callback: 3.6-5.4 kHz micro arc
-    void playThunderPulse();                 // lightning EMP: short low-freq rumble
-    // FW-17B Rhine micro-acoustics (38ms-style light non-blocking one-shots, never alert)
-    void playRhineTypeTick(uint8_t step);    // step%3 -> 2200/2520/2860 Hz, 28 ms
-    void playRhineDecrypt();                 // 2500 Hz 24 ms -> 3350 Hz 34 ms
-    void playRhineConfirm();                 // 1960 Hz 32 ms -> 2940 Hz 48 ms
-    void playMuelsyseDrop();                 // 1320 Hz 28 -> 1760 Hz 32 -> 2340 Hz 42 ms
+    // Short effects (respect volume / DND mute) — #FW-37 MLT-7525 2.7kHz sweet spot (1.8..3.8kHz)
+    void playClick();                        // 2700 Hz, 4 ms camera-dial crisp click
+    void playConfirmBeep();                  // crisp upward pair 2349 -> 3136 Hz
+    void playBackBeep();                     // crisp downward pair 2637 -> 1976 Hz
+    void playLevelPreview();                 // menu volume browse audition tick @ 2700 Hz
+    void playArcPulse(uint8_t intensity);    // VfdTubeFx spark callback: 2.6..3.8 kHz micro arc
+    void playThunderPulse();                 // lightning EMP: short restrained pulse in coil range
+    // FW-17B / FW-37 Rhine & M3E micro-acoustics (non-blocking one-shots, never alert)
+    void playRhineTypeTick(uint8_t step);    // step%3 -> 2400/2700/3000 Hz, 18 ms
+    void playRhineDecrypt();                 // 2489 Hz 22 ms -> 3322 Hz 32 ms
+    void playRhineConfirm();                 // 2349 Hz 28 ms -> 3136 Hz 44 ms
+    void playRhineThemeChime();              // Rhine cold sci-fi 3-note: 2093 -> 2637 -> 3520 Hz
+    void playM3eThemeChime();                // M3E warm lively 3-note: 1976 -> 2489 -> 2960 Hz
+    void playMuelsyseDrop();                 // 1976 Hz 26 -> 2489 Hz 30 -> 2960 Hz 40 ms
 
     // Melodies (non-blocking, restart replaces current melody)
     void playMelody(Melody m);

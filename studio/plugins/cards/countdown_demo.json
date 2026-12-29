@@ -1,0 +1,12 @@
+{
+  "id": "countdown_demo",
+  "name": "新年倒数日（脚本示范）",
+  "description": "零第三方依赖 Node.js 单文件脚本示范：计算距下一个元旦（或自定义日期参数）的倒数天数。",
+  "type": "script",
+  "enabled": false,
+  "slot": 2,
+  "intervalSec": 3600,
+  "command": "node",
+  "script": "countdown_demo.mjs",
+  "args": []
+}

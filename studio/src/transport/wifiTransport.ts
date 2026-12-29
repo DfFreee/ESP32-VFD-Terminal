@@ -53,8 +53,8 @@ export class WifiTransport implements DeviceTransport {
   private readonly logListeners = new Set<SerialLogListener>();
   private state: TransportStateInfo;
 
-  constructor(host = '192.168.137.63') {
-    this.host = host.trim() || '192.168.137.63';
+  constructor(host = 'vfd.local') {
+    this.host = host.trim() || 'vfd.local';
     this.state = {
       mode: 'wifi',
       state: 'disconnected',
@@ -65,7 +65,7 @@ export class WifiTransport implements DeviceTransport {
 
   setHost(host: string): void {
     const clean = host.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-    this.host = clean || '192.168.137.63';
+    this.host = clean || 'vfd.local';
     this.state = { ...this.state, target: this.host };
     this.emitState();
   }
@@ -151,6 +151,7 @@ export class WifiTransport implements DeviceTransport {
           dtMs: decoded.dtMs,
           wireBytes: decoded.wireBytes,
           flags: decoded.flags,
+          isGray2: decoded.isGray2,
           receivedAt: performance.now(),
         };
         for (const cb of this.frameListeners) cb(pkt);
@@ -260,6 +261,10 @@ export class WifiTransport implements DeviceTransport {
     }
     if (cmd.startsWith('L:')) {
       await this.postApi('/api/control', { lang: cmd.slice(2) });
+      return true;
+    }
+    if (cmd.startsWith('G:')) {
+      await this.postApi('/api/control', { grayMode: cmd.slice(2) });
       return true;
     }
     return false;

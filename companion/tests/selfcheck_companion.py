@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """#COMP-01 automated self-check for companion/ (zero third-party deps).
 
 Covers:
@@ -39,7 +39,7 @@ from watchers import dorm_power, win_notify  # noqa: E402
 
 PROJECT_ROOT = ROOT.parent
 FIRMWARE_DIR = PROJECT_ROOT / "firmware"
-OLD_REPO_DIR = Path(r".\legacy_ref")
+OLD_REPO_DIR = Path("unused_legacy_repo")
 
 passed = 0
 failed = 0

@@ -6,9 +6,26 @@
 #include <LittleFS.h>
 #include <stdio.h>
 
-bool AppDashboard::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings&) {
+bool AppDashboard::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings& cfg) {
+    // FW-35: 3 pages = 0:SYS DIAG, 1:LD2410D RADAR, 2:4-GRAY CAL.
+    // On page 2, OK_SHORT hot-toggles 4-GRAY <-> 1-BIT instantly; OK_DOUBLE/OK_LONG returns to page 0.
+    if (page_ == 2) {
+        if (ev == WheelEvent::OK_SHORT) {
+            cfg.grayMode = cfg.grayMode ? 0 : 1;
+            return true;
+        }
+        if (ev == WheelEvent::OK_DOUBLE || ev == WheelEvent::OK_LONG) {
+            page_ = 0;
+            return true;
+        }
+        return false;
+    }
     if (ev == WheelEvent::OK_SHORT) {
-        page_ = static_cast<uint8_t>((page_ + 1) % 2); // FW-05: 0=System/VFD/FS, 1=LD2410D 16-gate radar
+        page_ = static_cast<uint8_t>((page_ + 1) % 3);
+        return true;
+    }
+    if (ev == WheelEvent::OK_DOUBLE) {
+        cfg.grayMode = cfg.grayMode ? 0 : 1;
         return true;
     }
     return false;
@@ -132,9 +149,9 @@ void AppDashboard::renderSocStorageThermal(GfxCanvas& gfx, const SensorSnapshot&
 void AppDashboard::renderM3eSysPage(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
     const bool zh = (cfg.language == 1);
     char buf[64];
-    // Header: [DIAGNOSTICS] filled + (WIFI -52) outlined + [1-BIT 60FPS] filled
+    // Header: [DIAGNOSTICS] filled + (WIFI -52) outlined + [4-GRAY 75HZ / 1-BIT 60FPS] filled
     M3eKit::drawPillText(gfx, 4, 2, 14, "DIAGNOSTICS", true, true, 6);
-    const char* fpsTxt = "1-BIT 60FPS";
+    const char* fpsTxt = (cfg.grayMode && vfd_.isGrayActive()) ? "4-GRAY 75HZ" : "1-BIT 60FPS";
     const int fpsW = gfx.measureTextWidth(fpsTxt, 1) + 10;
     const int fpsX = 248 - fpsW;
     M3eKit::drawPillFilled(gfx, fpsX, 2, fpsW, 14, true, true);
@@ -227,6 +244,7 @@ void AppDashboard::renderM3eRadarPage(GfxCanvas& gfx, const SensorSnapshot& snap
     }
     gfx.drawText35(4, 31, "MV", true, 4);
     gfx.drawText35(4, 46, "ST", true, 4);
+    const bool g4 = gfx.grayEnabled();
     for (int i = 0; i < 16; ++i) {
         const int x = 28 + i * 14;
         float mv = snap.radarMoveGateDb[i];
@@ -237,34 +255,115 @@ void AppDashboard::renderM3eRadarPage(GfxCanvas& gfx, const SensorSnapshot& snap
         if (st > 60.0f) st = 60.0f;
         const int mh = static_cast<int>(lroundf((mv / 60.0f) * 12.0f));
         const int sh = static_cast<int>(lroundf((st / 60.0f) * 12.0f));
-        if (mh > 0) gfx.fillRoundRect(x, 43 - mh, 10, mh, 1, true);
-        else gfx.fillRect(x, 42, 10, 1, true);
-        if (sh > 0) gfx.fillRoundRect(x, 57 - sh, 10, sh, 1, true);
-        else gfx.fillRect(x, 56, 10, 1, true);
+        if (g4) {
+            gfx.fillRectGray(x, 31, 10, 12, GfxCanvas::GRAY_1);
+            if (mh > 0) gfx.fillRectGray(x, 43 - mh, 10, mh, GfxCanvas::GRAY_3);
+            gfx.fillRectGray(x, 45, 10, 12, GfxCanvas::GRAY_1);
+            if (sh > 0) gfx.fillRectGray(x, 57 - sh, 10, sh, GfxCanvas::GRAY_2);
+        } else {
+            if (mh > 0) gfx.fillRoundRect(x, 43 - mh, 10, mh, 1, true);
+            else gfx.fillRect(x, 42, 10, 1, true);
+            if (sh > 0) gfx.fillRoundRect(x, 57 - sh, 10, sh, 1, true);
+            else gfx.fillRect(x, 56, 10, 1, true);
+        }
         if ((i & 3) == 0) {
             char gb[4];
             snprintf(gb, sizeof(gb), "%d", i);
-            gfx.drawText35(x, 58, gb, true, 4);
+            if (g4) gfx.drawText35Gray(x, 58, gb, GfxCanvas::GRAY_2, 4);
+            else    gfx.drawText35(x, 58, gb, true, 4);
         }
     }
 }
 
+void AppDashboard::renderGrayCalPage(GfxCanvas& gfx, const SensorSnapshot& snap,
+                                     const DeviceSettings& cfg, uint32_t nowMs) {
+    // FW-35: true 4-level BAM grayscale calibration & instant A/B compare page
+    const bool grayOn = (cfg.grayMode != 0);
+    const float intHz = vfd_.intFps() > 0.5f ? vfd_.intFps() : snap.vfdIntHz;
+    const float bamHz = vfd_.bamHz() > 0.5f ? vfd_.bamHz() : snap.vfdBamHz;
+
+    if (cfg.uiTheme == 1) {
+        if (wormPrevPage_ == 255) { wormPrevPage_ = wormFromPage_ = 2; wormPageStartMs_ = 0; }
+        else if (wormPrevPage_ != 2) { wormFromPage_ = wormPrevPage_; wormPrevPage_ = 2; wormPageStartMs_ = nowMs; }
+        const float wp = (wormPageStartMs_ != 0 && (nowMs - wormPageStartMs_) < 260UL)
+            ? (static_cast<float>(nowMs - wormPageStartMs_) / 260.0f) : 1.0f;
+        gfx.fillRect(0, 0, GfxCanvas::W, 12, true);
+        gfx.drawText(5, 3, "04C 4-GRAY CAL", 1, false);
+        const char* modeTag = grayOn ? "4-GRAY" : "1-BIT";
+        gfx.fillRect(102, 2, 42, 8, false);
+        gfx.drawText(105, 3, modeTag, 1, true);
+        LoneTrailKit::drawWormDots(gfx, 248, 6, 3, static_cast<int>(wormFromPage_), 2, wp, 10, 1, 3, true, false);
+    } else {
+        M3eKit::drawPillText(gfx, 4, 2, 14, "4-GRAY CAL", true, true, 6);
+        const char* modeTag = grayOn ? "4-GRAY ON" : "1-BIT MODE";
+        const int mw = gfx.measureTextWidth(modeTag, 1) + 10;
+        M3eKit::drawPillFilled(gfx, 248 - mw, 2, mw, 14, true, true);
+        gfx.drawText(248 - mw + 5, 5, modeTag, 1, false);
+    }
+
+    // 4 large luminance calibration blocks: 0% OFF / 33% L1 / 67% L2 / 100% L3
+    const int yCard = (cfg.uiTheme == 1) ? 15 : 18;
+    const int hCard = 21;
+    struct CalSpec { uint8_t lv; const char* pct; const char* name; uint8_t fg; };
+    const CalSpec specs[4] = {
+        {GfxCanvas::GRAY_0, "0%",   "OFF", GfxCanvas::GRAY_2},
+        {GfxCanvas::GRAY_1, "33%",  "L1",  GfxCanvas::GRAY_3},
+        {GfxCanvas::GRAY_2, "67%",  "L2",  GfxCanvas::GRAY_0},
+        {GfxCanvas::GRAY_3, "100%", "L3",  GfxCanvas::GRAY_0},
+    };
+    for (int i = 0; i < 4; ++i) {
+        const int cx = 4 + i * 62;
+        constexpr int cw = 59;
+        gfx.fillRectGray(cx, yCard, cw, hCard, specs[i].lv);
+        if (i == 0) gfx.drawRectGray(cx, yCard, cw, hCard, GfxCanvas::GRAY_1);
+        const int pw = gfx.measureTextWidth(specs[i].pct, 1);
+        gfx.drawTextGray(cx + (cw - pw) / 2, yCard + 3, specs[i].pct, 1, specs[i].fg);
+        const int nw = gfx.measureText35Width(specs[i].name, 4);
+        gfx.drawText35Gray(cx + (cw - nw) / 2, yCard + 13, specs[i].name, specs[i].fg, 4);
+    }
+
+    // Full-width 4-step continuous gradient bar (L0 | L1 | L2 | L3)
+    const int yRamp = yCard + hCard + 4;
+    for (int i = 0; i < 4; ++i) {
+        gfx.fillRectGray(4 + i * 61, yRamp, 61, 7, static_cast<uint8_t>(i));
+    }
+    gfx.drawRectGray(4, yRamp, 244, 7, GfxCanvas::GRAY_1);
+
+    // Bottom live INT / BAM telemetry + instant OK toggle hint
+    char tbuf[40];
+    if (grayOn && bamHz > 1.0f) {
+        snprintf(tbuf, sizeof(tbuf), "INT:%3.0fHZ BAM:%4.1fHZ", static_cast<double>(intHz), static_cast<double>(bamHz));
+    } else if (grayOn) {
+        snprintf(tbuf, sizeof(tbuf), "INT:%3.0fHZ BAM:WAIT", static_cast<double>(intHz));
+    } else {
+        snprintf(tbuf, sizeof(tbuf), "INT:%3.0fHZ 1-BIT 60FPS", static_cast<double>(intHz));
+    }
+    gfx.drawText35Gray(4, 54, tbuf, GfxCanvas::GRAY_2, 4);
+    const char* hint = "OK:4G/1B  OKx2:DIAG";
+    const int hw = gfx.measureText35Width(hint, 4);
+    gfx.drawText35Gray(249 - hw, 54, hint, GfxCanvas::GRAY_1, 4);
+}
+
 void AppDashboard::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
     gfx.clear(false);
+    if (page_ >= 3) page_ = 0;
+    if (page_ == 2) { renderGrayCalPage(gfx, snap, cfg, nowMs); return; }
     if (cfg.uiTheme == 1) { renderLoneTrail(gfx, snap, cfg, nowMs); return; }
     if (page_ == 0) renderM3eSysPage(gfx, snap, cfg, nowMs);
     else renderM3eRadarPage(gfx, snap, cfg);
 }
 
 // ============================================================================
-// FW-21 Rhine 2-page diagnostics/radar (zero rounded capsules, pure rects)
-//   1/2 SYS DIAGNOSTICS : header + 2-node chain + FPS/WIFI + Swiss axis x=126
-//   2/2 LD2410D 16-GATE : header + ONLINE badge + 2-node chain + MV/ST bars
+// FW-21/FW-35 Rhine 3-page diagnostics/radar/gray-cal (zero rounded capsules)
+//   1/3 SYS DIAGNOSTICS : header + 3-dot Worm + FPS/WIFI + Swiss axis
+//   2/3 LD2410D 16-GATE : header + ONLINE badge + 3-dot Worm + MV/ST bars
+//   3/3 4-GRAY CAL      : luminance blocks + ramp + INT/BAM live readout
 // ============================================================================
 void AppDashboard::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                                    const DeviceSettings& cfg, uint32_t nowMs) {
     const bool zh = (cfg.language == 1);
-    const uint8_t curPage = (page_ < 2) ? page_ : 0;
+    const bool g4 = gfx.grayEnabled();
+    const uint8_t curPage = (page_ < 3) ? page_ : 0;
     if (wormPrevPage_ == 255) {
         wormPrevPage_ = curPage;
         wormFromPage_ = curPage;
@@ -317,7 +416,8 @@ void AppDashboard::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         }
 
         const bool allOk = snap.ahtOk && snap.rtcOk && snap.radarUartAlive;
-        LoneTrailKit::drawSwissPosterRail(gfx, 0, 0, 70, 63, "04", "SYS DIAG", true);
+        LoneTrailKit::drawSwissPosterRail(gfx, 0, 0, 70, 63, "04", "SYS DIAG", !g4);
+        if (g4) gfx.drawDiagHatch45Gray(0, 0, 70, 5, 6, 2, GfxCanvas::GRAY_1);
         gfx.fillRect(5, 44, 60, 14, false);
         const char* stLbl = allOk ? "ALL OK" : "CHECK";
         const int stW = gfx.measureTextWidth(stLbl, 1);
@@ -345,24 +445,25 @@ void AppDashboard::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             gfx.drawText(c.x, c.y + 12, c.val, 1, true);
             LoneTrailKit::drawSwissProgressBar(gfx, c.x, c.y + 21, 80, 5, c.frac, false);
         }
-        // #FW-33: 2-dot Worm liquid indicator top-right (x=230..251, well right of WIFI badge ending x=205)
-        LoneTrailKit::drawWormDots(gfx, 248, 8, 2, static_cast<int>(wormFromPage_), static_cast<int>(curPage),
-                                   wormProg, 12, 1, 3, true, true);
+        // #FW-33 / #FW-35: 3-dot Worm liquid indicator top-right
+        LoneTrailKit::drawWormDots(gfx, 248, 8, 3, static_cast<int>(wormFromPage_), static_cast<int>(curPage),
+                                   wormProg, 10, 1, 3, true, true);
     } else {
         // #FW-29 04B LD2410D 16-GATE: top inverse banner + crisp rectangular Bayer/solid bars
         const bool radarOnline = snap.radarUartAlive;
         gfx.fillRect(0, 0, GfxCanvas::W, 12, true);
         gfx.drawText(5, 3, radarOnline ? "04B LD2410D | ONLINE" : "04B LD2410D | OFFLINE", 1, false);
-        // #FW-33: shorten hatch to leave ~31px black cutout on right for 2-dot Worm indicator (x=230..251)
-        LoneTrailKit::drawDiagHatch45(gfx, 155, 0, 61, 12, 6, 2, false);
-        gfx.fillRect(222, 0, 31, 12, false);
-        LoneTrailKit::drawWormDots(gfx, 248, 6, 2, static_cast<int>(wormFromPage_), static_cast<int>(curPage),
-                                   wormProg, 12, 1, 3, true, true);
+        // #FW-33 / #FW-35: leave black cutout on right for 3-dot Worm indicator
+        LoneTrailKit::drawDiagHatch45(gfx, 155, 0, 52, 12, 6, 2, false);
+        gfx.fillRect(212, 0, 41, 12, false);
+        LoneTrailKit::drawWormDots(gfx, 248, 6, 3, static_cast<int>(wormFromPage_), static_cast<int>(curPage),
+                                   wormProg, 10, 1, 3, true, true);
         char eb[32];
         snprintf(eb, sizeof(eb), "MV %u  ST %u", static_cast<unsigned>(snap.moveEnergy),
                  static_cast<unsigned>(snap.statEnergy));
         const int ew = gfx.measureText35Width(eb, 4);
-        gfx.drawText35(249 - ew, 16, eb, true, 4);
+        if (g4) gfx.drawText35Gray(249 - ew, 16, eb, GfxCanvas::GRAY_2, 4);
+        else    gfx.drawText35(249 - ew, 16, eb, true, 4);
 
         char stateBuf[64];
         const char* stTxt = (snap.radarState == 0) ? (zh ? "无人" : "EMPTY") :
@@ -374,8 +475,13 @@ void AppDashboard::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         gfx.drawTextMixClipped(4, 14, 165, stateBuf, true);
 
         const int x0 = 16, step = 14, barW = 10;
-        gfx.drawText35(4, 28, "MV", true, 4);
-        gfx.drawText35(4, 47, "ST", true, 4);
+        if (g4) {
+            gfx.drawText35Gray(4, 28, "MV", GfxCanvas::GRAY_2, 4);
+            gfx.drawText35Gray(4, 47, "ST", GfxCanvas::GRAY_2, 4);
+        } else {
+            gfx.drawText35(4, 28, "MV", true, 4);
+            gfx.drawText35(4, 47, "ST", true, 4);
+        }
         for (int i = 0; i < 16; ++i) {
             const int x = x0 + i * step;
             float mv = snap.radarMoveGateDb[i];
@@ -386,12 +492,18 @@ void AppDashboard::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             int sh = static_cast<int>(lroundf((sv / 60.0f) * 9.0f));
             LoneTrailKit::drawBayer25Rect(gfx, x, 30, barW, 14, true);
             if (mh > 0) gfx.fillRect(x, 44 - mh, barW, mh, true);
-            if (sh > 0) gfx.fillRect(x, 56 - sh, barW, sh, true);
-            else gfx.fillRect(x, 55, barW, 1, true);
+            if (g4) {
+                gfx.fillRectGray(x, 47, barW, 9, GfxCanvas::GRAY_1);
+                if (sh > 0) gfx.fillRectGray(x, 56 - sh, barW, sh, GfxCanvas::GRAY_2);
+            } else {
+                if (sh > 0) gfx.fillRect(x, 56 - sh, barW, sh, true);
+                else gfx.fillRect(x, 55, barW, 1, true);
+            }
             if ((i & 3) == 0) {
                 char gb[4];
                 snprintf(gb, sizeof(gb), "%d", i);
-                gfx.drawText35(x, 58, gb, true, 4);
+                if (g4) gfx.drawText35Gray(x, 58, gb, GfxCanvas::GRAY_1, 4);
+                else    gfx.drawText35(x, 58, gb, true, 4);
             }
         }
     }
@@ -536,7 +648,9 @@ void AppPixelWash::render(GfxCanvas& gfx, const SensorSnapshot&, const DeviceSet
         const uint8_t phase = static_cast<uint8_t>((nowMs / 1000) & 1);
         for (int b = 0; b < GfxCanvas::BANDS; ++b) {
             for (int x = 0; x < GfxCanvas::W; ++x) {
-                gfx.raw()[b][x] = ((x + phase) & 1) ? 0xAA : 0x55;
+                const uint8_t pat = ((x + phase) & 1) ? 0xAA : 0x55;
+                gfx.raw()[b][x] = pat;
+                if (gfx.rawLsb()) (*gfx.rawLsb())[b][x] = gfx.grayEnabled() ? pat : 0x00;
             }
         }
     }

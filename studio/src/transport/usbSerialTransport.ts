@@ -409,6 +409,7 @@ export class UsbSerialTransport implements DeviceTransport {
         dtMs: decoded.dtMs,
         wireBytes: decoded.wireBytes,
         flags: decoded.flags,
+        isGray2: decoded.isGray2,
         receivedAt: performance.now(),
       };
       for (const cb of this.frameListeners) cb(pkt);
@@ -512,6 +513,7 @@ export class UsbSerialTransport implements DeviceTransport {
       if ('wakeFx' in params) await this.sendCmd('W:1');
       if ('uiTheme' in params) await this.sendCmd(`T:${params.uiTheme}`);
       if ('lang' in params) await this.sendCmd(`L:${params.lang}`);
+      if ('grayMode' in params) await this.sendCmd(`G:${params.grayMode}`);
       return 'OK';
     }
     if (path.startsWith('/api/card')) {

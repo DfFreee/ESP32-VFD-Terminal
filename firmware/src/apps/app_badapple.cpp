@@ -462,8 +462,9 @@ void AppBadApple::render(GfxCanvas& gfx, const SensorSnapshot& snap, const Devic
     // Dispatch one of 5 VFD templates encoded in VfdvHeader.flags bits 1..3 (or WebUI wallpaper override)
     const uint8_t tpl = forceWallpaper_ ? 4u : static_cast<uint8_t>((hdr_.flags >> 1) & 0x07u);
 
-    // Copy the decoded raw video frame, then let the template deck draw over it
+    // Copy the decoded raw video frame, sync LSB so 4-gray mode never turns raw video into L2 or ghosts
     memcpy(gfx.raw(), curFb_, BoardPins::VFD_FB_BYTES);
+    if (gfx.rawLsb()) memcpy(gfx.rawLsb(), curFb_, BoardPins::VFD_FB_BYTES);
 
     if (tpl == 1) {
         renderCinemaSidebars(gfx, snap, 64, 192);

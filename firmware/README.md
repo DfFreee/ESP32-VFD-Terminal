@@ -45,7 +45,7 @@
 ### 硬件驱动层（`src/drivers/`）
 | 文件 | 负责什么 |
 | --- | --- |
-| `vfd_gp1247.h/.cpp` | GP1247AI 屏幕 SPI 驱动、亮度调节、安全开关灯丝与高压时序 |
+| `vfd_gp1247.h/.cpp` | GP1247AI 屏幕 SPI 驱动、2-bit BAM 75Hz 双页交替四级灰度引擎、亮度调节、安全开关灯丝与高压时序 |
 | `gfx_canvas.h/.cpp` | `253×63` 单色画布（画点、线、矩形、圆弧、文字、反白区域） |
 | `sensors.h/.cpp` | AHT20 温湿度、RX8025T 实时时钟、GL5528 光敏自动调光 |
 | `radar_ld2410.h/.cpp` | HLK-LD2410D 毫米波雷达串口通信、灵敏度参数读写与有人检测 |
@@ -58,7 +58,7 @@
 
 | 文件 | 对应屏幕上的页面 |
 | --- | --- |
-| `app_clock.h/.cpp` | 时钟页（多套表盘切换、滚动数字、状态标识） |
+| `app_clock.h/.cpp` / `clock_earth_horizon.h` | 时钟页（立体动态天气时钟、静止同步卫星实时地球、滚动数字、状态标识） |
 | `app_briefing.h/.cpp` | 日常简报负一屏（天气、媒体、6 日温度曲线、温湿度、自定义卡片、待办） |
 | `app_audio.h/.cpp` | 音乐监测（双语歌词自适应滚动 + 32 段全宽频谱、卷盘动画、音频分析） |
 | `app_pcmon.h/.cpp` | 电脑性能监控（CPU/显卡/内存条形图、历史趋势、功耗与双轨网速） |
@@ -78,7 +78,9 @@
 ### 网络与通信层（`src/net/`）
 | 文件 | 负责什么 |
 | --- | --- |
-| `web_portal.h/.cpp` / `web_ui_gz.h` | 板端自带的应急配网与设置网页（`:80`）及指令接口 |
+| `web_portal.h/.cpp` / `web_ui_gz.h` | 板端自带的应急配网与设置网页（`:80`）、地球云图更新接口、外部画布与插件槽 HTTP 接口 |
+| `ext_canvas.h` | 外部 2-bit 4 级灰度画布接管管理器（含 5 秒自动超时看门狗与拨轮/侧键事件队列） |
+| `plugin_slot.h` | `ota_1` 4MB 离线独立插件槽管理（镜像魔数校验、流式顺序写入、安全切分区引导） |
 | `ws_mirror.h/.cpp` | Wi-Fi 60FPS 实时屏幕镜像与零延迟双向遥控（`:81`） |
 | `usb_bridge.h/.cpp` | 原生 USB-CDC 60FPS 屏幕镜像、遥控与免 Wi-Fi 读写配置通道 |
 | `offload_link.h/.cpp` | 与电脑端伴侣程序的心跳联动与远程启停（UDP `4211`） |
@@ -98,6 +100,12 @@
    ```bash
    pio run -t upload
    ```
-   > 如果你只是想刷现成固件而不改代码，不需要装 PlatformIO，直接从 GitHub Releases 下载 `GP1247AI_Studio_Portable_v1.0.zip` 或 `VFD_Flasher.exe` 一键刷入 `full.bin` 即可，详细步骤见 [零基础图文复刻指南](../docs/BUILD_GUIDE.md)。
+   > 如果你只是想刷现成固件而不改代码，不需要装 PlatformIO，直接从 GitHub Releases 下载 `GP1247AI_Studio_Portable_v1.2.0.zip` 或 `VFD_Flasher.exe` 一键刷入 `full.bin` 即可，详细步骤见 [零基础图文复刻指南](../docs/BUILD_GUIDE.md)。
+
+## 4 级硬件灰度与三层扩展机制
+
+- **2-bit BAM 75Hz 真四级灰度**：GP1247AI 实测帧同步中断 `VFD_INT` 约 `224Hz`。固件使用两块内部显存页（Bank A 权重 `1/3`、Bank B 权重 `2/3`），由独立高优先级任务按 `1:2` 时序以 `0xC0` 命令交替翻页，实现无频闪的 `~75Hz` 四级亮度层次（`L0`–`L3`）。
+- **同步卫星实时地球云图**：`POST /api/earth/clouds` 接收 `256×128` 2-bit 打包云层数据（`8,192 B` 原始字节或 Base64），写入 PSRAM 缓冲并在地球地平线表盘上叠加缓飘云层；未推送或断网时自动回退至内置静态云层（署名见根目录 [NOTICE](../NOTICE)）。
+- **离线独立插件槽（`ota_1`，4MB）**：`partitions_16mb.csv` 将 `0x10000..0x40FFFF` 划为主固件 `app0`，`0x410000..0x80FFFF` 划为独立插件槽 `ota_1`。主固件与插件之间遵守三重防砖规则（写入前校验魔数与描述符、插件 `setup()` 首行恢复 `app0` 为下次启动分区、Studio 提供 USB 8KB 引导区一键恢复）。示范工程见 [firmware_plugins/life_gray4/](../firmware_plugins/life_gray4/)。
 
 4. 想新增一个自己的功能页面或深入了解底层通信协议，请继续阅读 [二次开发与硬件魔改指南](../docs/DEVELOPER_GUIDE.md)。

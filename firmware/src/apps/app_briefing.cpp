@@ -89,161 +89,275 @@ void AppBriefing::drawPageDots(GfxCanvas& gfx, uint8_t activeCard) {
 //   SNOW1 (1 flake) / SNOW2 (2 flakes) / SNOW3 (3 staggered flakes)
 // ============================================================================
 void AppBriefing::drawTieredWxIcon(GfxCanvas& gfx, int cx, int y0, uint8_t wmo) {
+    const bool g4 = gfx.grayEnabled();
     if (wmo == 0) {
-        // SUN: 3x3 solid core + 8 crisp rays
-        gfx.fillRect(cx - 1, y0 + 4, 3, 3, true);
-        gfx.setPixel(cx,     y0 + 2, true);
-        gfx.setPixel(cx,     y0 + 8, true);
-        gfx.setPixel(cx - 3, y0 + 5, true);
-        gfx.setPixel(cx + 3, y0 + 5, true);
-        gfx.setPixel(cx - 2, y0 + 3, true);
-        gfx.setPixel(cx + 2, y0 + 3, true);
-        gfx.setPixel(cx - 2, y0 + 7, true);
-        gfx.setPixel(cx + 2, y0 + 7, true);
-        return;
-    }
-
-    if (wmo == 1 || wmo == 2) {
-        // PARTLY CLOUDY: sun peeking top-right + cloud foreground bottom-left
-        gfx.fillRect(cx + 1, y0 + 2, 2, 2, true);
-        gfx.setPixel(cx + 2, y0,     true);
-        gfx.setPixel(cx + 4, y0 + 1, true);
-        gfx.setPixel(cx + 4, y0 + 3, true);
-        gfx.setPixel(cx,     y0 + 1, true);
-        // Dark separation halo + cloud body
-        gfx.fillRect(cx - 4, y0 + 5, 7, 3, true);
-        gfx.fillRect(cx - 2, y0 + 4, 4, 1, true);
-        gfx.setPixel(cx + 2, y0 + 4, false);
-        return;
-    }
-
-    if (wmo == 3 || wmo == 45 || wmo == 48) {
-        // OVERCAST / FOG: wide layered cloud (+ 2 mist lines for fog)
-        gfx.fillRect(cx - 5, y0 + 4, 10, 3, true);
-        gfx.fillRect(cx - 3, y0 + 2, 5, 2, true);
-        gfx.fillRect(cx + 1, y0 + 3, 3, 1, true);
-        if (wmo == 45 || wmo == 48) {
-            for (int dx = -4; dx <= 3; dx += 2) gfx.setPixel(cx + dx, y0 + 8, true);
-            for (int dx = -3; dx <= 4; dx += 2) gfx.setPixel(cx + dx, y0 + 10, true);
+        // SUN: L3 solid core + L2 cardinal / L1 diagonal rays in 4-gray mode
+        if (g4) {
+            gfx.fillRectGray(cx - 1, y0 + 4, 3, 3, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx,     y0 + 2, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx,     y0 + 8, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx - 3, y0 + 5, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx + 3, y0 + 5, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx - 2, y0 + 3, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx + 2, y0 + 3, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx - 2, y0 + 7, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx + 2, y0 + 7, GfxCanvas::GRAY_1);
+        } else {
+            gfx.fillRect(cx - 1, y0 + 4, 3, 3, true);
+            gfx.setPixel(cx,     y0 + 2, true);
+            gfx.setPixel(cx,     y0 + 8, true);
+            gfx.setPixel(cx - 3, y0 + 5, true);
+            gfx.setPixel(cx + 3, y0 + 5, true);
+            gfx.setPixel(cx - 2, y0 + 3, true);
+            gfx.setPixel(cx + 2, y0 + 3, true);
+            gfx.setPixel(cx - 2, y0 + 7, true);
+            gfx.setPixel(cx + 2, y0 + 7, true);
         }
         return;
     }
 
-    if (wmo >= 95) {
-        // STORM!: Thick 11x4 storm cloud + dark belly knock-out notch + bold Z-bolt + 2 flanking drops!
-        gfx.fillRect(cx - 3, y0,     6, 1, true);
-        gfx.fillRect(cx - 5, y0 + 1, 11, 4, true);
-        // Dark knock-out notch inside lower cloud belly for high-contrast bolt emergence
-        gfx.fillRect(cx - 1, y0 + 3, 3, 2, false);
-        // Bold Z-shaped jagged lightning bolt (upper stem + 4px horizontal bar + lower tip)
-        gfx.setPixel(cx + 1, y0 + 3, true);
-        gfx.setPixel(cx,     y0 + 4, true);
-        gfx.setPixel(cx + 1, y0 + 4, true);
-        gfx.setPixel(cx - 1, y0 + 5, true);
-        gfx.setPixel(cx,     y0 + 5, true);
-        gfx.drawHLine(cx - 1, y0 + 6, 4, true); // 4px wide bright Z-elbow
-        gfx.setPixel(cx + 1, y0 + 7, true);
-        gfx.setPixel(cx + 2, y0 + 7, true);
-        gfx.setPixel(cx,     y0 + 8, true);
-        gfx.setPixel(cx + 1, y0 + 8, true);
-        gfx.setPixel(cx - 1, y0 + 9, true);
-        // 2 flanking raindrops
-        gfx.setPixel(cx - 4, y0 + 7, true);
-        gfx.setPixel(cx - 5, y0 + 8, true);
-        gfx.setPixel(cx + 4, y0 + 7, true);
-        gfx.setPixel(cx + 3, y0 + 8, true);
+    if (wmo == 1 || wmo == 2) {
+        // PARTLY CLOUDY: glowing sun behind volumetric L2/L1 cloud
+        if (g4) {
+            gfx.fillRectGray(cx + 1, y0 + 2, 2, 2, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx + 2, y0,     GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx + 4, y0 + 1, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx + 4, y0 + 3, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx,     y0 + 1, GfxCanvas::GRAY_1);
+            gfx.fillRectGray(cx - 4, y0 + 5, 7, 2, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx - 4, y0 + 7, 7, 1, GfxCanvas::GRAY_1);
+            gfx.fillRectGray(cx - 2, y0 + 4, 4, 1, GfxCanvas::GRAY_3);
+        } else {
+            gfx.fillRect(cx + 1, y0 + 2, 2, 2, true);
+            gfx.setPixel(cx + 2, y0,     true);
+            gfx.setPixel(cx + 4, y0 + 1, true);
+            gfx.setPixel(cx + 4, y0 + 3, true);
+            gfx.setPixel(cx,     y0 + 1, true);
+            gfx.fillRect(cx - 4, y0 + 5, 7, 3, true);
+            gfx.fillRect(cx - 2, y0 + 4, 4, 1, true);
+            gfx.setPixel(cx + 2, y0 + 4, false);
+        }
         return;
     }
 
-    // Snow tiers: SNOW1 (71,77), SNOW2 (73,85), SNOW3 (75,86)
-    if ((wmo >= 71 && wmo <= 77) || wmo == 85 || wmo == 86) {
-        auto drawFlake = [&](int fx, int fy) {
-            gfx.setPixel(fx,     fy,     true);
-            gfx.setPixel(fx - 1, fy,     true);
-            gfx.setPixel(fx + 1, fy,     true);
-            gfx.setPixel(fx,     fy - 1, true);
-            gfx.setPixel(fx,     fy + 1, true);
-        };
-        if (wmo == 75 || wmo == 86) {
-            // SNOW3: thick cloud + 3 staggered flakes
-            gfx.fillRect(cx - 3, y0,     6, 1, true);
-            gfx.fillRect(cx - 5, y0 + 1, 11, 3, true);
-            drawFlake(cx - 4, y0 + 7);
-            drawFlake(cx,     y0 + 9);
-            drawFlake(cx + 4, y0 + 7);
+    if (wmo == 3 || wmo == 45 || wmo == 48) {
+        if (g4) {
+            gfx.fillRectGray(cx - 5, y0 + 4, 10, 2, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx - 5, y0 + 6, 10, 1, GfxCanvas::GRAY_1);
+            gfx.fillRectGray(cx - 3, y0 + 2, 5, 2, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx + 1, y0 + 3, 3, 1, GfxCanvas::GRAY_3);
+            if (wmo == 45 || wmo == 48) {
+                gfx.drawHLineGray(cx - 4, y0 + 8,  8, GfxCanvas::GRAY_1);
+                gfx.drawHLineGray(cx - 3, y0 + 10, 8, GfxCanvas::GRAY_1);
+            }
         } else {
-            gfx.fillRect(cx - 2, y0 + 1, 5, 1, true);
-            gfx.fillRect(cx - 4, y0 + 2, 9, 3, true);
-            if (wmo == 73 || wmo == 85) {
-                // SNOW2: 2 flakes
-                drawFlake(cx - 3, y0 + 8);
-                drawFlake(cx + 3, y0 + 8);
-            } else {
-                // SNOW1: 1 flake
-                drawFlake(cx, y0 + 8);
+            gfx.fillRect(cx - 5, y0 + 4, 10, 3, true);
+            gfx.fillRect(cx - 3, y0 + 2, 5, 2, true);
+            gfx.fillRect(cx + 1, y0 + 3, 3, 1, true);
+            if (wmo == 45 || wmo == 48) {
+                for (int dx = -4; dx <= 3; dx += 2) gfx.setPixel(cx + dx, y0 + 8, true);
+                for (int dx = -3; dx <= 4; dx += 2) gfx.setPixel(cx + dx, y0 + 10, true);
             }
         }
         return;
     }
 
-    // V3.8.28 Sleet / Freezing Rain (68, 66, 67): standard cloud + left 2px raindrop + right 3x3 cross flake!
+    if (wmo >= 95) {
+        // STORM!: L1/L2 storm cloud + blazing L3 Z-bolt + L2 drops
+        if (g4) {
+            gfx.fillRectGray(cx - 3, y0,     6, 1, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx - 5, y0 + 1, 11, 3, GfxCanvas::GRAY_1);
+            gfx.fillRectGray(cx - 5, y0 + 4, 11, 1, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx + 1, y0 + 3, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx,     y0 + 4, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx + 1, y0 + 4, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx - 1, y0 + 5, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx,     y0 + 5, GfxCanvas::GRAY_3);
+            gfx.drawHLineGray(cx - 1, y0 + 6, 4, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx + 1, y0 + 7, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx + 2, y0 + 7, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx,     y0 + 8, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx + 1, y0 + 8, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx - 1, y0 + 9, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx - 4, y0 + 7, GfxCanvas::GRAY_1); gfx.setPixelGray(cx - 5, y0 + 8, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx + 4, y0 + 7, GfxCanvas::GRAY_1); gfx.setPixelGray(cx + 3, y0 + 8, GfxCanvas::GRAY_2);
+        } else {
+            gfx.fillRect(cx - 3, y0,     6, 1, true);
+            gfx.fillRect(cx - 5, y0 + 1, 11, 4, true);
+            gfx.fillRect(cx - 1, y0 + 3, 3, 2, false);
+            gfx.setPixel(cx + 1, y0 + 3, true);
+            gfx.setPixel(cx,     y0 + 4, true);
+            gfx.setPixel(cx + 1, y0 + 4, true);
+            gfx.setPixel(cx - 1, y0 + 5, true);
+            gfx.setPixel(cx,     y0 + 5, true);
+            gfx.drawHLine(cx - 1, y0 + 6, 4, true);
+            gfx.setPixel(cx + 1, y0 + 7, true);
+            gfx.setPixel(cx + 2, y0 + 7, true);
+            gfx.setPixel(cx,     y0 + 8, true);
+            gfx.setPixel(cx + 1, y0 + 8, true);
+            gfx.setPixel(cx - 1, y0 + 9, true);
+            gfx.setPixel(cx - 4, y0 + 7, true);
+            gfx.setPixel(cx - 5, y0 + 8, true);
+            gfx.setPixel(cx + 4, y0 + 7, true);
+            gfx.setPixel(cx + 3, y0 + 8, true);
+        }
+        return;
+    }
+
+    // Snow tiers: SNOW1 (71,77), SNOW2 (73,85), SNOW3 (75,86)
+    if ((wmo >= 71 && wmo <= 77) || wmo == 85 || wmo == 86) {
+        auto drawFlake = [&](int fx, int fy, uint8_t lv) {
+            if (g4) {
+                gfx.setPixelGray(fx,     fy,     GfxCanvas::GRAY_3);
+                gfx.setPixelGray(fx - 1, fy,     lv);
+                gfx.setPixelGray(fx + 1, fy,     lv);
+                gfx.setPixelGray(fx,     fy - 1, lv);
+                gfx.setPixelGray(fx,     fy + 1, lv);
+            } else {
+                gfx.setPixel(fx,     fy,     true);
+                gfx.setPixel(fx - 1, fy,     true);
+                gfx.setPixel(fx + 1, fy,     true);
+                gfx.setPixel(fx,     fy - 1, true);
+                gfx.setPixel(fx,     fy + 1, true);
+            }
+        };
+        if (wmo == 75 || wmo == 86) {
+            if (g4) {
+                gfx.fillRectGray(cx - 3, y0,     6, 1, GfxCanvas::GRAY_2);
+                gfx.fillRectGray(cx - 5, y0 + 1, 11, 2, GfxCanvas::GRAY_2);
+                gfx.fillRectGray(cx - 5, y0 + 3, 11, 1, GfxCanvas::GRAY_1);
+            } else {
+                gfx.fillRect(cx - 3, y0,     6, 1, true);
+                gfx.fillRect(cx - 5, y0 + 1, 11, 3, true);
+            }
+            drawFlake(cx - 4, y0 + 7, GfxCanvas::GRAY_2);
+            drawFlake(cx,     y0 + 9, GfxCanvas::GRAY_3);
+            drawFlake(cx + 4, y0 + 7, GfxCanvas::GRAY_1);
+        } else {
+            if (g4) {
+                gfx.fillRectGray(cx - 2, y0 + 1, 5, 1, GfxCanvas::GRAY_2);
+                gfx.fillRectGray(cx - 4, y0 + 2, 9, 2, GfxCanvas::GRAY_2);
+                gfx.fillRectGray(cx - 4, y0 + 4, 9, 1, GfxCanvas::GRAY_1);
+            } else {
+                gfx.fillRect(cx - 2, y0 + 1, 5, 1, true);
+                gfx.fillRect(cx - 4, y0 + 2, 9, 3, true);
+            }
+            if (wmo == 73 || wmo == 85) {
+                drawFlake(cx - 3, y0 + 8, GfxCanvas::GRAY_2);
+                drawFlake(cx + 3, y0 + 8, GfxCanvas::GRAY_1);
+            } else {
+                drawFlake(cx, y0 + 8, GfxCanvas::GRAY_2);
+            }
+        }
+        return;
+    }
+
+    // V3.8.28 Sleet / Freezing Rain (68, 66, 67): volumetric cloud + L2/L3 drop + L3/L2 flake
     if (wmo == 68 || wmo == 66 || wmo == 67) {
-        gfx.fillRect(cx - 2, y0 + 1, 5, 1, true);
-        gfx.fillRect(cx - 4, y0 + 2, 9, 3, true);
-        // Left: 2px slanted raindrop
-        gfx.setPixel(cx - 2, y0 + 7, true);
-        gfx.setPixel(cx - 3, y0 + 8, true);
-        // Right: 3x3 cross snowflake
+        if (g4) {
+            gfx.fillRectGray(cx - 2, y0 + 1, 5, 1, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx - 4, y0 + 2, 9, 2, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx - 4, y0 + 4, 9, 1, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx - 2, y0 + 7, GfxCanvas::GRAY_1);
+            gfx.setPixelGray(cx - 3, y0 + 8, GfxCanvas::GRAY_3);
+        } else {
+            gfx.fillRect(cx - 2, y0 + 1, 5, 1, true);
+            gfx.fillRect(cx - 4, y0 + 2, 9, 3, true);
+            gfx.setPixel(cx - 2, y0 + 7, true);
+            gfx.setPixel(cx - 3, y0 + 8, true);
+        }
         const int fx = cx + 2;
         const int fy = y0 + 8;
-        gfx.setPixel(fx,     fy,     true);
-        gfx.setPixel(fx - 1, fy,     true);
-        gfx.setPixel(fx + 1, fy,     true);
-        gfx.setPixel(fx,     fy - 1, true);
-        gfx.setPixel(fx,     fy + 1, true);
+        const uint8_t flv = g4 ? GfxCanvas::GRAY_2 : GfxCanvas::GRAY_3;
+        if (g4) {
+            gfx.setPixelGray(fx,     fy,     GfxCanvas::GRAY_3);
+            gfx.setPixelGray(fx - 1, fy,     flv);
+            gfx.setPixelGray(fx + 1, fy,     flv);
+            gfx.setPixelGray(fx,     fy - 1, flv);
+            gfx.setPixelGray(fx,     fy + 1, flv);
+        } else {
+            gfx.setPixel(fx,     fy,     true);
+            gfx.setPixel(fx - 1, fy,     true);
+            gfx.setPixel(fx + 1, fy,     true);
+            gfx.setPixel(fx,     fy - 1, true);
+            gfx.setPixel(fx,     fy + 1, true);
+        }
         return;
     }
 
     // Rain tiers: RAIN4! (82 torrential), RAIN3 (65,81 heavy), RAIN2 (63,80 mod), RAIN1 (51..61 light)
     if (wmo == 82) {
-        // RAIN4!: Thick 11x4 storm cloud + 4 staggered long deluge streaks
-        gfx.fillRect(cx - 3, y0,     6, 1, true);
-        gfx.fillRect(cx - 5, y0 + 1, 11, 4, true);
+        if (g4) {
+            gfx.fillRectGray(cx - 3, y0,     6, 1, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx - 5, y0 + 1, 11, 2, GfxCanvas::GRAY_2);
+            gfx.fillRectGray(cx - 5, y0 + 3, 11, 2, GfxCanvas::GRAY_1);
+        } else {
+            gfx.fillRect(cx - 3, y0,     6, 1, true);
+            gfx.fillRect(cx - 5, y0 + 1, 11, 4, true);
+        }
         static const int8_t DX4[4] = {-4, -1, 2, 5};
         for (int i = 0; i < 4; ++i) {
             const int sx = cx + DX4[i];
             const int sy = y0 + 6 + (i & 1);
-            gfx.setPixel(sx,     sy,     true);
-            gfx.setPixel(sx,     sy + 1, true);
-            gfx.setPixel(sx - 1, sy + 2, true);
-            gfx.setPixel(sx - 1, sy + 3, true);
+            if (g4) {
+                gfx.setPixelGray(sx,     sy,     GfxCanvas::GRAY_1);
+                gfx.setPixelGray(sx,     sy + 1, GfxCanvas::GRAY_2);
+                gfx.setPixelGray(sx - 1, sy + 2, GfxCanvas::GRAY_2);
+                gfx.setPixelGray(sx - 1, sy + 3, GfxCanvas::GRAY_3);
+            } else {
+                gfx.setPixel(sx,     sy,     true);
+                gfx.setPixel(sx,     sy + 1, true);
+                gfx.setPixel(sx - 1, sy + 2, true);
+                gfx.setPixel(sx - 1, sy + 3, true);
+            }
         }
         return;
     }
 
     // Standard rain cloud
-    gfx.fillRect(cx - 2, y0 + 1, 5, 1, true);
-    gfx.fillRect(cx - 4, y0 + 2, 9, 3, true);
+    if (g4) {
+        gfx.fillRectGray(cx - 2, y0 + 1, 5, 1, GfxCanvas::GRAY_2);
+        gfx.fillRectGray(cx - 4, y0 + 2, 9, 2, GfxCanvas::GRAY_2);
+        gfx.fillRectGray(cx - 4, y0 + 4, 9, 1, GfxCanvas::GRAY_1);
+    } else {
+        gfx.fillRect(cx - 2, y0 + 1, 5, 1, true);
+        gfx.fillRect(cx - 4, y0 + 2, 9, 3, true);
+    }
 
     if (wmo == 65 || wmo == 81) {
-        // RAIN3: 3 slanted 3px streaks
         static const int8_t DX3[3] = {-3, 0, 3};
         for (int i = 0; i < 3; ++i) {
             const int sx = cx + DX3[i];
-            gfx.setPixel(sx,     y0 + 7, true);
-            gfx.setPixel(sx - 1, y0 + 8, true);
-            gfx.setPixel(sx - 1, y0 + 9, true);
+            if (g4) {
+                gfx.setPixelGray(sx,     y0 + 7, GfxCanvas::GRAY_1);
+                gfx.setPixelGray(sx - 1, y0 + 8, GfxCanvas::GRAY_2);
+                gfx.setPixelGray(sx - 1, y0 + 9, GfxCanvas::GRAY_3);
+            } else {
+                gfx.setPixel(sx,     y0 + 7, true);
+                gfx.setPixel(sx - 1, y0 + 8, true);
+                gfx.setPixel(sx - 1, y0 + 9, true);
+            }
         }
     } else if (wmo == 63 || wmo == 67 || wmo == 80) {
-        // RAIN2: 2 crisp drops
-        gfx.setPixel(cx - 2, y0 + 7, true);
-        gfx.setPixel(cx - 3, y0 + 8, true);
-        gfx.setPixel(cx + 2, y0 + 7, true);
-        gfx.setPixel(cx + 1, y0 + 8, true);
+        if (g4) {
+            gfx.setPixelGray(cx - 2, y0 + 7, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx - 3, y0 + 8, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(cx + 2, y0 + 7, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx + 1, y0 + 8, GfxCanvas::GRAY_3);
+        } else {
+            gfx.setPixel(cx - 2, y0 + 7, true);
+            gfx.setPixel(cx - 3, y0 + 8, true);
+            gfx.setPixel(cx + 2, y0 + 7, true);
+            gfx.setPixel(cx + 1, y0 + 8, true);
+        }
     } else {
-        // RAIN1: 1 crisp centered drop
-        gfx.setPixel(cx,     y0 + 7, true);
-        gfx.setPixel(cx - 1, y0 + 8, true);
+        if (g4) {
+            gfx.setPixelGray(cx,     y0 + 7, GfxCanvas::GRAY_2);
+            gfx.setPixelGray(cx - 1, y0 + 8, GfxCanvas::GRAY_3);
+        } else {
+            gfx.setPixel(cx,     y0 + 7, true);
+            gfx.setPixel(cx - 1, y0 + 8, true);
+        }
     }
 }
 
@@ -418,10 +532,10 @@ return true;
             return ev == WheelEvent::LEFT;  // empty: LEFT stays, RIGHT returns to Clock
         }
     }
-// #FW-31 / #FW-32: Rhine 05/06 summary adapts page count & triggers 260ms bottom Worm liquid dots.
+// #FW-41: Both Rhine AND M3E summary cards adapt page count (2/4) & trigger 260ms Worm dots!
 if (card_ == 4 && (ev == WheelEvent::LEFT || ev == WheelEvent::RIGHT)) {
+    const uint8_t pages = (cfg.summaryLayout == 2) ? 4u : 2u;
     if (cfg.uiTheme == 1) {
-        const uint8_t pages = (cfg.summaryLayout == 2) ? 4u : 2u;
         if (rhineSlot_ >= pages) rhineSlot_ = 0;
         prevSummaryPage_ = rhineSlot_;
         if (ev == WheelEvent::LEFT) rhineSlot_ = static_cast<uint8_t>((rhineSlot_ + pages - 1u) % pages);
@@ -430,8 +544,18 @@ if (card_ == 4 && (ev == WheelEvent::LEFT || ev == WheelEvent::RIGHT)) {
         frameMs_ = 16;
         return true;
     }
-    if (ev == WheelEvent::RIGHT && customSlot_ == 1) return false;
-    customSlot_ = static_cast<uint8_t>(customSlot_ ^ 1u);
+    if (customSlot_ >= pages) customSlot_ = 0;
+    prevSummaryPage_ = customSlot_;
+    if (ev == WheelEvent::RIGHT && customSlot_ + 1u >= pages) {
+        customSlot_ = static_cast<uint8_t>((customSlot_ + 1u) % pages);
+        summaryAnimStartMs_ = nowMs;
+        frameMs_ = 16;
+        return true;
+    }
+    if (ev == WheelEvent::LEFT) customSlot_ = static_cast<uint8_t>((customSlot_ + pages - 1u) % pages);
+    else customSlot_ = static_cast<uint8_t>((customSlot_ + 1u) % pages);
+    summaryAnimStartMs_ = nowMs;
+    frameMs_ = 16;
     return true;
 }
 if (ev == WheelEvent::OK_SHORT) {
@@ -475,9 +599,15 @@ void AppBriefing::renderOverviewCard(GfxCanvas& gfx, const SensorSnapshot& snap,
     M3eKit::drawPillText(gfx, 4, 2, 14, buf, true, true, 6);
     drawPageDots(gfx, 0);
 
-    // Two M3E rounded cards: left weather/outdoor, right focus/todo/unread
-    M3eKit::drawSquircleOutlined(gfx, 4, 19, 120, 41, 9, true, false);
-    M3eKit::drawSquircleOutlined(gfx, 129, 19, 120, 41, 9, true, false);
+    // Two M3E rounded cards: solid L1 tonal surfaces in 4-GRAY, crisp 1px outlines in 1-BIT
+    const bool g4 = gfx.grayEnabled();
+    if (g4) {
+        gfx.fillRoundRectGray(4, 19, 120, 41, 8, GfxCanvas::GRAY_1);
+        gfx.fillRoundRectGray(129, 19, 120, 41, 8, GfxCanvas::GRAY_1);
+    } else {
+        M3eKit::drawSquircleOutlined(gfx, 4, 19, 120, 41, 9, true, false);
+        M3eKit::drawSquircleOutlined(gfx, 129, 19, 120, 41, 9, true, false);
+    }
 
     // ---- left card ----
     if (snap.weatherOk) {
@@ -493,13 +623,16 @@ void AppBriefing::renderOverviewCard(GfxCanvas& gfx, const SensorSnapshot& snap,
     if (snap.weatherOk) {
         snprintf(buf, sizeof(buf), zh ? "湿度 %u%% · %u级" : "RH %u%% · W%u",
                  static_cast<unsigned>(snap.weatherHum), static_cast<unsigned>(briefBft(snap.weatherWindKmh)));
-        gfx.drawTextMixClipped(10, 40, 106, buf, true);
+        if (g4) gfx.drawTextMixClippedGray(10, 40, 106, buf, GfxCanvas::GRAY_3);
+        else    gfx.drawTextMixClipped(10, 40, 106, buf, true);
     } else {
-        gfx.drawTextMix(10, 40, zh ? "天气同步中" : "WX SYNC", true);
+        if (g4) gfx.drawTextMixGray(10, 40, zh ? "天气同步中" : "WX SYNC", GfxCanvas::GRAY_3);
+        else    gfx.drawTextMix(10, 40, zh ? "天气同步中" : "WX SYNC", true);
     }
     if (snap.ahtOk) snprintf(buf, sizeof(buf), "IN %.1fC %.0f%%", snap.tempC, snap.humidityPct);
     else snprintf(buf, sizeof(buf), "SOC %.1fC", snap.socTempC);
-    gfx.drawText35(10, 51, buf, true, 4);
+    if (g4) gfx.drawText35Gray(10, 51, buf, GfxCanvas::GRAY_2, 4);
+    else    gfx.drawText35(10, 51, buf, true, 4);
 
     // ---- right card ----
     const uint16_t todayMin = store_.todayPomoMin();
@@ -513,12 +646,20 @@ void AppBriefing::renderOverviewCard(GfxCanvas& gfx, const SensorSnapshot& snap,
     gfx.drawTextMixClipped(140, 23, 104, buf, false);
     if (zh) snprintf(buf, sizeof(buf), "今日 %um %u轮", static_cast<unsigned>(todayMin), static_cast<unsigned>(rounds));
     else    snprintf(buf, sizeof(buf), "TODAY %um %uR", static_cast<unsigned>(todayMin), static_cast<unsigned>(rounds));
-    gfx.drawTextMixClipped(135, 36, 108, buf, true);
+    if (g4) gfx.drawTextMixClippedGray(135, 36, 108, buf, GfxCanvas::GRAY_3);
+    else    gfx.drawTextMixClipped(135, 36, 108, buf, true);
     const int pend = store_.pendingTodoCount();
     const int tot = store_.todoCount();
     if (zh) snprintf(buf, sizeof(buf), "待办 %d/%d", pend, tot);
     else    snprintf(buf, sizeof(buf), "TODO %d/%d", pend, tot);
-    int tw = M3eKit::drawPillText(gfx, 135, 47, 12, buf, false, false, 4);
+    int tw = 0;
+    if (g4) {
+        tw = gfx.measureTextMix(buf) + 8;
+        gfx.drawRoundRectGray(135, 47, tw, 12, 6, GfxCanvas::GRAY_2);
+        gfx.drawTextMixGray(139, 48, buf, GfxCanvas::GRAY_3);
+    } else {
+        tw = M3eKit::drawPillText(gfx, 135, 47, 12, buf, false, false, 4);
+    }
     if (snap.unreadNotifCount > 0) {
         if (zh) snprintf(buf, sizeof(buf), "未读 %u", static_cast<unsigned>(snap.unreadNotifCount));
         else    snprintf(buf, sizeof(buf), "NEW %u", static_cast<unsigned>(snap.unreadNotifCount));
@@ -532,51 +673,83 @@ void AppBriefing::renderOverviewCard(GfxCanvas& gfx, const SensorSnapshot& snap,
 }
 
 // ============================================================================
-// Card 2: 7-Day Weather Forecast + Dual High/Low Temp Curve + 11 Tiered Icons
+// #FW-41 M3E Card 2: 7-Day Weather Forecast — solid L1 left tonal hero card +
+//   pure L0 right chart (L3 high curve vs L1 low curve, 3x real-glass contrast!)
+//   + restrained L1 vertical range ticks + rounded L3 [今]/[TD] capsule.
 // ============================================================================
 void AppBriefing::renderWeather7dCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg) {
     const bool cn = (cfg.language == 1);
+    const bool m3g4 = gfx.grayEnabled();
     char buf[40];
     needsMarquee_ = false;
 
-    // M3E header pill + city + page dots
+    // M3E header pill + city + Worm page dots
     const char* hdr = cn ? "气象" : "WEATHER";
     int hw = M3eKit::drawPillText(gfx, 4, 1, 12, hdr, true, true, 5);
-    int cityX = 4 + hw + 4;
-    if (cityX < 70) gfx.drawTextMixClipped(cityX, 2, 74 - cityX, cfg.weatherCity, true);
+    int cityX = 4 + hw + 5;
+    if (cityX < 74) {
+        if (m3g4) gfx.drawTextMixClippedGray(cityX, 2, 198 - cityX, cfg.weatherCity, GfxCanvas::GRAY_2);
+        else      gfx.drawTextMixClipped(cityX, 2, 198 - cityX, cfg.weatherCity, true);
+    }
     drawPageDots(gfx, 2);
 
-    // Left column (x=3..72, y=16..60): temp / condition / HI-LO / RH-W / IN
-    if (snap.weatherOk) {
-        snprintf(buf, sizeof(buf), "%.0f", snap.weatherTempC);
-        gfx.drawText(3, 15, buf, 2, true);        // rows 15..28; 2px black gap y=13..14 below h=12 header
-        const int tw = gfx.measureTextWidth(buf, 2);
-        if (tw + 14 < 68) gfx.drawText(tw + 7, 17, "C", 1, true);
-        gfx.drawTextMixClipped(3, 31, 70, cn ? briefWmoCn(snap.weatherCode) : briefWmoEn(snap.weatherCode), true);
-        if (snap.hasWeatherMinMax) snprintf(buf, sizeof(buf), "HI %.0f LO %.0f", snap.weatherTempMaxC, snap.weatherTempMinC);
-        else snprintf(buf, sizeof(buf), "HI -- LO --");
-        gfx.drawText35(3, 43, buf, true, 4);
-        snprintf(buf, sizeof(buf), "RH%u%% W%u", static_cast<unsigned>(snap.weatherHum), static_cast<unsigned>(briefBft(snap.weatherWindKmh)));
-        gfx.drawText35(3, 50, buf, true, 4);
-        if (snap.ahtOk) snprintf(buf, sizeof(buf), "IN%.1fC", snap.tempC);
-        else snprintf(buf, sizeof(buf), "SOC%.1fC", snap.socTempC);
-        gfx.drawText35(3, 57, buf, true, 4);
-    } else {
-        gfx.drawTextMix(3, 20, cn ? "天气同步中" : "WX SYNC", true);
-        gfx.drawHLine(3, 41, 68, true);
-        snprintf(buf, sizeof(buf), snap.ahtOk ? "IN %.1fC" : "SOC %.1fC", snap.ahtOk ? snap.tempC : snap.socTempC);
-        gfx.drawText35(3, 49, buf, true, 4);
-    }
-    // dotted divider
-    for (int y = 16; y <= 60; y += 3) gfx.setPixel(75, y, true);
+    // Left main card (x=2..73, y=14..61, w=72, h=48, r=7): solid L1 in 4-GRAY, 1px outline in 1-BIT
+    if (m3g4) gfx.fillRoundRectGray(2, 14, 72, 48, 7, GfxCanvas::GRAY_1);
+    else      gfx.drawRoundRect(2, 14, 72, 48, 7, true);
 
+    if (snap.weatherOk) {
+        float tv = snap.weatherTempC;
+        if (tv > -0.5f && tv < 0.0f) tv = 0.0f;
+        snprintf(buf, sizeof(buf), "%.0f", static_cast<double>(tv));
+        const int tw = gfx.measureTextWidth(buf, 2);
+        if (m3g4) gfx.drawTextGray(8, 18, buf, 2, GfxCanvas::GRAY_3);
+        else      gfx.drawText(8, 18, buf, 2, true);
+        // crisp hollow degree ring beside big temp
+        const int dx = 8 + tw + 1;
+        const int dy = 19;
+        if (m3g4) {
+            gfx.setPixelGray(dx + 1, dy, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(dx, dy + 1, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(dx + 2, dy + 1, GfxCanvas::GRAY_3);
+            gfx.setPixelGray(dx + 1, dy + 2, GfxCanvas::GRAY_3);
+        } else {
+            gfx.setPixel(dx + 1, dy, true);
+            gfx.setPixel(dx, dy + 1, true);
+            gfx.setPixel(dx + 2, dy + 1, true);
+            gfx.setPixel(dx + 1, dy + 2, true);
+        }
+        const char* cond = cn ? briefWmoCn(snap.weatherCode) : briefWmoEn(snap.weatherCode);
+        if (m3g4) gfx.drawTextMixClippedGray(8, 34, 60, cond, GfxCanvas::GRAY_3);
+        else      gfx.drawTextMixClipped(8, 34, 60, cond, true);
+
+        if (snap.hasWeatherMinMax)
+            snprintf(buf, sizeof(buf), "H%.0f L%.0f", static_cast<double>(snap.weatherTempMaxC), static_cast<double>(snap.weatherTempMinC));
+        else
+            snprintf(buf, sizeof(buf), "RH%u%%", static_cast<unsigned>(snap.weatherHum));
+        if (m3g4) gfx.drawText35Gray(8, 46, buf, GfxCanvas::GRAY_2, 4);
+        else      gfx.drawText35(8, 46, buf, true, 4);
+
+        if (snap.ahtOk) snprintf(buf, sizeof(buf), "IN%.1fC", static_cast<double>(snap.tempC));
+        else            snprintf(buf, sizeof(buf), "SOC%.1fC", static_cast<double>(snap.socTempC));
+        if (m3g4) gfx.drawText35Gray(8, 53, buf, GfxCanvas::GRAY_2, 4);
+        else      gfx.drawText35(8, 53, buf, true, 4);
+    } else {
+        if (m3g4) gfx.drawTextMixGray(8, 22, cn ? "同步中" : "SYNCING", GfxCanvas::GRAY_3);
+        else      gfx.drawTextMix(8, 22, cn ? "同步中" : "SYNCING", true);
+        snprintf(buf, sizeof(buf), snap.ahtOk ? "IN %.1fC" : "SOC %.1fC", static_cast<double>(snap.ahtOk ? snap.tempC : snap.socTempC));
+        if (m3g4) gfx.drawText35Gray(8, 48, buf, GfxCanvas::GRAY_2, 4);
+        else      gfx.drawText35(8, 48, buf, true, 4);
+    }
+
+    // Right 7-day chart (x=77..250, y=14..61) on pure L0 black background!
     SensorSnapshot::DailySlot days[7];
     int nDays = 0;
     if (snap.dailyWxCount >= 2) {
         nDays = (snap.dailyWxCount > 7) ? 7 : snap.dailyWxCount;
         for (int i = 0; i < nDays; ++i) days[i] = snap.dailyWx[i];
     } else {
-        gfx.drawText35(80, 30, "7-DAY SYNC...", true, 4);
+        if (m3g4) gfx.drawText35Gray(118, 34, "7-DAY SYNC...", GfxCanvas::GRAY_2, 4);
+        else      gfx.drawText35(118, 34, "7-DAY SYNC...", true, 4);
         return;
     }
 
@@ -590,57 +763,99 @@ void AppBriefing::renderWeather7dCard(GfxCanvas& gfx, const SensorSnapshot& snap
         loAll = mid - 3;
         hiAll = mid + 3;
     }
-    const int Y_TOP = 32;
-    const int Y_BOT = 44;
+    const int Y_TOP = 33;
+    const int Y_BOT = 45;
     const int spanY = Y_BOT - Y_TOP;
     const int spanT = hiAll - loAll;
     int cx[7]{}, yHi[7]{}, yLo[7]{};
+    const int stepX = (nDays > 1) ? ((239 - 88) / (nDays - 1)) : 25;
     for (int i = 0; i < nDays; ++i) {
-        cx[i] = 88 + i * 26;
+        cx[i] = 88 + i * stepX;
         yHi[i] = Y_BOT - ((static_cast<int>(days[i].tMax) - loAll) * spanY) / spanT;
         yLo[i] = Y_BOT - ((static_cast<int>(days[i].tMin) - loAll) * spanY) / spanT;
-        if (yLo[i] < yHi[i] + 2) {
-            if (yLo[i] + 1 <= Y_BOT) yLo[i] = yHi[i] + 2;
-            else yHi[i] = yLo[i] - 2;
+        if (yLo[i] < yHi[i] + 3) {
+            if (yLo[i] + 1 <= Y_BOT) yLo[i] = yHi[i] + 3;
+            else yHi[i] = yLo[i] - 3;
         }
     }
-    // 12-tier icons row (y=16..26)
-    for (int i = 0; i < nDays; ++i) drawTieredWxIcon(gfx, cx[i], 16, days[i].wmoCode);
-    // Dual high/low curves (clean 1-bit lines; no Bayer ribbon under labels)
+
+    // Restrained L1 vertical temperature-band ticks between high & low curves (zero clutter!)
+    if (m3g4) {
+        for (int i = 0; i < nDays - 1; ++i) {
+            const int x0 = cx[i], x1 = cx[i + 1];
+            const int dx = (x1 > x0) ? (x1 - x0) : 1;
+            for (int x = x0 + 3; x < x1 - 2; x += 4) {
+                const int yt = yHi[i] + ((yHi[i + 1] - yHi[i]) * (x - x0)) / dx;
+                const int yb = yLo[i] + ((yLo[i + 1] - yLo[i]) * (x - x0)) / dx;
+                if (yb > yt + 1) gfx.drawVLineGray(x, yt + 1, yb - yt - 1, GfxCanvas::GRAY_1);
+            }
+        }
+    }
+
+    // Volumetric 4-gray icons row (y=15..25)
+    for (int i = 0; i < nDays; ++i) drawTieredWxIcon(gfx, cx[i], 15, days[i].wmoCode);
+
+    // High (L3 100%) vs Low (L1 33% -> 3x real-glass contrast!) curves; 1-BIT solid vs dashed
     for (int i = 0; i < nDays - 1; ++i) {
         const int x0 = cx[i], x1 = cx[i + 1];
-        gfx.drawLine(x0, yHi[i], x1, yHi[i + 1], true);
-        const int dx = x1 - x0;
-        for (int x = x0; x <= x1; ++x) {
-            const int yl = yLo[i] + ((yLo[i + 1] - yLo[i]) * (x - x0)) / dx;
-            if (((x - x0) % 3) != 2) gfx.setPixel(x, yl, true);
+        if (m3g4) {
+            gfx.drawLineGray(x0, yLo[i], x1, yLo[i + 1], GfxCanvas::GRAY_1);
+            gfx.drawLineGray(x0, yHi[i], x1, yHi[i + 1], GfxCanvas::GRAY_3);
+            gfx.drawLineGray(x0, yHi[i] + 1, x1, yHi[i + 1] + 1, GfxCanvas::GRAY_2); // subtle bold weight on high curve
+        } else {
+            gfx.drawLine(x0, yHi[i], x1, yHi[i + 1], true);
+            const int dx = x1 - x0;
+            for (int x = x0; x <= x1; ++x) {
+                const int yl = yLo[i] + ((yLo[i + 1] - yLo[i]) * (x - x0)) / (dx ? dx : 1);
+                if (((x - x0) % 3) != 2) gfx.setPixel(x, yl, true);
+            }
         }
     }
-    // nodes + high/low labels (clamped between icons and weekday row)
+    // Nodes + high/low temp labels
     for (int i = 0; i < nDays; ++i) {
-        gfx.fillRect(cx[i] - 1, yHi[i] - 1, 3, 3, true);
-        gfx.setPixel(cx[i], yLo[i], true);
+        if (m3g4) {
+            gfx.fillRectGray(cx[i] - 1, yHi[i] - 1, 3, 3, GfxCanvas::GRAY_3);
+            gfx.fillRectGray(cx[i] - 1, yLo[i] - 1, 2, 2, GfxCanvas::GRAY_1);
+        } else {
+            gfx.fillRect(cx[i] - 1, yHi[i] - 1, 3, 3, true);
+            gfx.setPixel(cx[i], yLo[i], true);
+        }
         snprintf(buf, sizeof(buf), "%d", static_cast<int>(days[i].tMax));
         const int hw2 = gfx.measureText35Width(buf, 4);
         int hy = yHi[i] - 7;
         if (hy < 27) hy = 27;
-        gfx.drawText35(cx[i] - hw2 / 2, hy, buf, true, 4);
+        if (m3g4) gfx.drawText35Gray(cx[i] - hw2 / 2, hy, buf, GfxCanvas::GRAY_3, 4);
+        else      gfx.drawText35(cx[i] - hw2 / 2, hy, buf, true, 4);
+
         snprintf(buf, sizeof(buf), "%d", static_cast<int>(days[i].tMin));
         const int lw2 = gfx.measureText35Width(buf, 4);
         int ly = yLo[i] + 3;
         if (ly > 46) ly = 46;
-        gfx.drawText35(cx[i] - lw2 / 2, ly, buf, true, 4);
+        if (m3g4) gfx.drawText35Gray(cx[i] - lw2 / 2, ly, buf, GfxCanvas::GRAY_1, 4);
+        else      gfx.drawText35(cx[i] - lw2 / 2, ly, buf, true, 4);
     }
-    // Weekday row: 11x11 symmetric "今" box + weekday labels
+
+    // Weekday row: rounded L3 inverse capsule [今]/[TD] for today, L2 weekday labels for rest
     for (int i = 0; i < nDays; ++i) {
         const uint8_t wk = days[i].weekday % 7;
         if (i == 0) {
-            gfx.fillRoundRect(cx[i] - 5, 52, 11, 11, 1, true);
-            if (cn) gfx.drawTextMix(cx[i] - 4, 53, "今", false);
-            else    gfx.drawText35(cx[i] - 3, 55, "TD", false, 4);
+            if (m3g4) {
+                gfx.fillRoundRectGray(cx[i] - 7, 51, 15, 11, 5, GfxCanvas::GRAY_3);
+                if (cn) gfx.drawTextMixGray(cx[i] - 4, 52, "今", GfxCanvas::GRAY_0);
+                else    gfx.drawText35Gray(cx[i] - 3, 54, "TD", GfxCanvas::GRAY_0, 4);
+            } else {
+                gfx.fillRoundRect(cx[i] - 7, 51, 15, 11, 5, true);
+                if (cn) gfx.drawTextMix(cx[i] - 4, 52, "今", false);
+                else    gfx.drawText35(cx[i] - 3, 54, "TD", false, 4);
+            }
         } else {
-            if (cn) gfx.drawTextMix(cx[i] - 4, 53, BRIEF_WK1_CN[wk], true);
-            else    gfx.drawText35(cx[i] - 3, 55, BRIEF_WK2_EN[wk], true, 4);
+            if (m3g4) {
+                if (cn) gfx.drawTextMixGray(cx[i] - 4, 52, BRIEF_WK1_CN[wk], GfxCanvas::GRAY_2);
+                else    gfx.drawText35Gray(cx[i] - 3, 54, BRIEF_WK2_EN[wk], GfxCanvas::GRAY_2, 4);
+            } else {
+                if (cn) gfx.drawTextMix(cx[i] - 4, 52, BRIEF_WK1_CN[wk], true);
+                else    gfx.drawText35(cx[i] - 3, 54, BRIEF_WK2_EN[wk], true, 4);
+            }
         }
     }
 }
@@ -818,13 +1033,24 @@ void AppBriefing::renderTodoListCard(GfxCanvas& gfx, const SensorSnapshot&, cons
         const SdDataStore::TodoItem& it = store_.todoAt(order[idx]);
         const bool sel = (idx == static_cast<int>(todoSel_));
         const int y = 17 + r * 15;
-        if (sel) M3eKit::drawPillFilled(gfx, 4, y, 245, 14, true, true);
-        else     M3eKit::drawSquircleOutlined(gfx, 4, y, 245, 14, 7, true, false);
+        if (sel) {
+            M3eKit::drawPillFilled(gfx, 4, y, 245, 14, true, true);
+        } else if (gfx.grayEnabled()) {
+            gfx.fillRoundRectGray(4, y, 245, 14, 7, GfxCanvas::GRAY_1);
+        } else {
+            M3eKit::drawSquircleOutlined(gfx, 4, y, 245, 14, 7, true, false);
+        }
         // checkbox
         const int bx = 9, by = y + 4;
+        const bool dimDone = gfx.grayEnabled() && !sel && it.done;
         if (!sel) {
-            gfx.drawRect(bx, by, 6, 6, true);
-            if (it.done) gfx.fillRect(bx + 1, by + 1, 4, 4, true);
+            if (dimDone) {
+                gfx.drawRectGray(bx, by, 6, 6, GfxCanvas::GRAY_2);
+                gfx.fillRectGray(bx + 1, by + 1, 4, 4, GfxCanvas::GRAY_2);
+            } else {
+                gfx.drawRect(bx, by, 6, 6, true);
+                if (it.done) gfx.fillRect(bx + 1, by + 1, 4, 4, true);
+            }
         } else {
             gfx.drawRect(bx, by, 6, 6, false);
             if (it.done) gfx.fillRect(bx + 1, by + 1, 4, 4, false);
@@ -832,8 +1058,16 @@ void AppBriefing::renderTodoListCard(GfxCanvas& gfx, const SensorSnapshot&, cons
         // time + repeat tag + title (mixed font)
         if (it.hour <= 23) snprintf(buf, sizeof(buf), "%02u:%02u", static_cast<unsigned>(it.hour), static_cast<unsigned>(it.minute));
         else snprintf(buf, sizeof(buf), "--:--");
-        gfx.drawText35(19, y + 4, buf, !sel, 4);
-        gfx.drawTextMixClipped(48, y + 2, 195, it.text, !sel);
+        if (dimDone) {
+            gfx.drawText35Gray(19, y + 4, buf, GfxCanvas::GRAY_2, 4);
+            gfx.drawTextMixClippedGray(48, y + 2, 195, it.text, GfxCanvas::GRAY_2);
+        } else if (gfx.grayEnabled() && !sel) {
+            gfx.drawText35Gray(19, y + 4, buf, GfxCanvas::GRAY_2, 4);
+            gfx.drawTextMixClipped(48, y + 2, 195, it.text, true);
+        } else {
+            gfx.drawText35(19, y + 4, buf, !sel, 4);
+            gfx.drawTextMixClipped(48, y + 2, 195, it.text, !sel);
+        }
     }
 }
 
@@ -850,7 +1084,8 @@ void AppBriefing::renderMediaCard(GfxCanvas& gfx, const SensorSnapshot& snap, co
     M3eKit::drawPillText(gfx, 4, 2, 14, zh ? "媒体" : "MEDIA", true, true, 6);
     drawPageDots(gfx, 1);
 
-    M3eKit::drawSquircleOutlined(gfx, 4, 19, 245, 41, 9, true, false);
+    if (gfx.grayEnabled()) gfx.fillRoundRectGray(4, 19, 245, 41, 8, GfxCanvas::GRAY_1);
+    else                   M3eKit::drawSquircleOutlined(gfx, 4, 19, 245, 41, 9, true, false);
     const bool hasMedia = snap.mediaValid && (snap.mediaTitle[0] || snap.mediaArtist[0]);
     const bool playing = hasMedia && snap.mediaPlaying;
     // Status pill [PLAY]/[PAUSE]/[切歌控制] and content start avoiding its real width
@@ -909,13 +1144,18 @@ void AppBriefing::renderMicroclimateCard(GfxCanvas& gfx, const SensorSnapshot& s
     const bool ahtOk = snap.ahtOk;
     const float tIn = ahtOk ? snap.tempC : 0.0f;
     const float rhIn = ahtOk ? snap.humidityPct : 0.0f;
-    // 21px rounded hero temperature at left (x=4, rows 16..36; 3px gap y=13..15 below header)
+    // #FW-41: Left L1 tonal microclimate card in 4-GRAY; right 24H curves on pure L0 black!
+    const bool m3g4 = gfx.grayEnabled();
+    if (m3g4) gfx.fillRoundRectGray(2, 15, 106, 46, 7, GfxCanvas::GRAY_1);
+    // 21px rounded hero temperature at left (x=7, rows 19..39)
     if (ahtOk) {
         snprintf(buf, sizeof(buf), "%.1f", static_cast<double>(tIn));
-        int tw = M3eKit::drawHeroText(gfx, buf, 4, 16, 21, true, true);
-        gfx.drawTextMix(4 + tw + 3, 18, "°C", true);
+        int tw = M3eKit::drawHeroText(gfx, buf, 7, 19, 20, true, !m3g4);
+        if (m3g4) gfx.drawTextMixGray(7 + tw + 3, 21, "°C", GfxCanvas::GRAY_3);
+        else      gfx.drawTextMix(7 + tw + 3, 21, "°C", true);
     } else {
-        gfx.drawTextMix(4, 22, "AHT N/A", true);
+        if (m3g4) gfx.drawTextMixGray(7, 25, "AHT N/A", GfxCanvas::GRAY_3);
+        else      gfx.drawTextMix(7, 25, "AHT N/A", true);
     }
     if (ahtOk) {
         float dp = 0.0f;
@@ -930,7 +1170,8 @@ void AppBriefing::renderMicroclimateCard(GfxCanvas& gfx, const SensorSnapshot& s
         if (at > tIn + 6.0f) at = tIn + 6.0f;
         if (cn) snprintf(buf, sizeof(buf), "湿度%u%%·露点%.1f°", static_cast<unsigned>(lroundf(rhIn)), static_cast<double>(dp));
         else    snprintf(buf, sizeof(buf), "RH%u%%·DP%.1fC", static_cast<unsigned>(lroundf(rhIn)), static_cast<double>(dp));
-        gfx.drawTextMixClipped(4, 40, 104, buf, true);
+        if (m3g4) gfx.drawTextMixClippedGray(7, 41, 96, buf, GfxCanvas::GRAY_3);
+        else      gfx.drawTextMixClipped(7, 41, 96, buf, true);
         float tErr = 0.0f, hErr = 0.0f;
         if (tIn < 20.5f) tErr = 20.5f - tIn; else if (tIn > 25.5f) tErr = tIn - 25.5f;
         if (rhIn < 42.0f) hErr = 42.0f - rhIn; else if (rhIn > 58.0f) hErr = rhIn - 58.0f;
@@ -940,9 +1181,11 @@ void AppBriefing::renderMicroclimateCard(GfxCanvas& gfx, const SensorSnapshot& s
         int comfort = static_cast<int>(lroundf(constrain(100.0f - 11.0f * tErr - 1.8f * hErr - couple, 0.0f, 100.0f)));
         if (cn) snprintf(buf, sizeof(buf), "舒适%d·体感%.0f°", comfort, static_cast<double>(at));
         else    snprintf(buf, sizeof(buf), "OK%d·FL%.0fC", comfort, static_cast<double>(at));
-        gfx.drawTextMixClipped(4, 52, 104, buf, true);   // rows 52..61; 2px black gap rows 50..51
+        if (m3g4) gfx.drawTextMixClippedGray(7, 51, 96, buf, GfxCanvas::GRAY_2);
+        else      gfx.drawTextMixClipped(7, 51, 96, buf, true);
     } else {
-        gfx.drawTextMix(4, 44, cn ? "传感器离线" : "SENSOR OFFLINE", true);
+        if (m3g4) gfx.drawTextMixGray(7, 46, cn ? "传感器离线" : "SENSOR OFFLINE", GfxCanvas::GRAY_2);
+        else      gfx.drawTextMix(7, 46, cn ? "传感器离线" : "SENSOR OFFLINE", true);
     }
 
     // Right: spacious 24h trend curves (solid temp + dashed RH) + 00/06/12/18/24 ticks
@@ -995,80 +1238,149 @@ void AppBriefing::renderMicroclimateCard(GfxCanvas& gfx, const SensorSnapshot& s
 }
 
 // ============================================================================
-// FW-07 Card 4: CustomCardStore 2 M3E cards + bottom third-slot pill
-//   view 0 = slots (0 big, 1 big, 2 bottom) | view 1 = slots (2 big, 3 big, 0 bottom)
+// #FW-41 M3E Card 4: Configurable Summary Cards — 100% honors cfg.summaryLayout
+//   & cfg.summaryOrder[4] (0=Dual Side-by-Side 2x2, 1=Dual Stacked Rows 2x2,
+//   2=Single Hero Card 4x1), with live 2/4-page Worm dots & 1-BIT outline fallback!
 // ============================================================================
 void AppBriefing::renderCustomCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
-    (void)snap; (void)nowMs;
+    (void)snap;
     const bool zh = (cfg.language == 1);
+    const bool g4 = gfx.grayEnabled();
     CustomCardStore& cs = customCardStore();
     cs.begin();
-    const uint8_t view = (customSlot_ == 0) ? 0 : 1;
-    const uint8_t li = (view == 0) ? 0 : 2;
-    const uint8_t ri = (view == 0) ? 1 : 3;
-    const uint8_t bi = (view == 0) ? 2 : 0;
 
-    auto drawCard = [&](int x, const CustomCardSlot& sl) {
-        M3eKit::drawSquircleOutlined(gfx, x, 3, 120, 46, 9, true, false);
-        // title filled pill + badge outlined pill (clipped safely inside card)
+    const uint8_t layout = (cfg.summaryLayout <= 2) ? cfg.summaryLayout : 0;
+    const uint8_t ord[4] = {
+        DeviceSettings::isValidSummaryOrder(cfg.summaryOrder) ? cfg.summaryOrder[0] : uint8_t(0),
+        DeviceSettings::isValidSummaryOrder(cfg.summaryOrder) ? cfg.summaryOrder[1] : uint8_t(1),
+        DeviceSettings::isValidSummaryOrder(cfg.summaryOrder) ? cfg.summaryOrder[2] : uint8_t(2),
+        DeviceSettings::isValidSummaryOrder(cfg.summaryOrder) ? cfg.summaryOrder[3] : uint8_t(3),
+    };
+    const uint8_t pageCount = (layout == 2) ? 4u : 2u;
+    const uint8_t pageIdx = static_cast<uint8_t>(customSlot_ % pageCount);
+
+    // M3E header: [摘要] inverse capsule + layout/slot info + dynamic 2/4 Worm page dots
+    const int hw = M3eKit::drawPillText(gfx, 4, 1, 12, zh ? "摘要" : "CARDS", true, true, 5);
+    char pgTag[24];
+    snprintf(pgTag, sizeof(pgTag), "%u/%u", static_cast<unsigned>(pageIdx + 1), static_cast<unsigned>(pageCount));
+    if (g4) gfx.drawText35Gray(4 + hw + 5, 5, pgTag, GfxCanvas::GRAY_2, 4);
+    else    gfx.drawText35(4 + hw + 5, 5, pgTag, true, 4);
+
+    // Dynamic 2-dot or 4-dot Worm liquid indicator at top-right (replaces fixed 6-dot strip on Card 4)
+    const int fromIdx = (prevSummaryPage_ < pageCount) ? static_cast<int>(prevSummaryPage_) : static_cast<int>(pageIdx);
+    float wormProg = 1.0f;
+    if (summaryAnimStartMs_ != 0 && (nowMs - summaryAnimStartMs_) < 260UL) {
+        wormProg = static_cast<float>(nowMs - summaryAnimStartMs_) / 260.0f;
+    }
+    LoneTrailKit::drawWormDots(gfx, 246, 6, pageCount, fromIdx, pageIdx, wormProg, 7, 1, 3, true, true);
+
+    auto drawTile = [&](int x, int y, int w, int h, int r) {
+        if (g4) gfx.fillRoundRectGray(x, y, w, h, r, GfxCanvas::GRAY_1);
+        else    gfx.drawRoundRect(x, y, w, h, r, true);
+    };
+    auto drawTitlePill = [&](int px, int py, int maxW, const CustomCardSlot& sl) -> int {
         const char* title = sl.title[0] ? sl.title : "--";
-        const char* badge = sl.badge;
-        int badgeW = 0;
-        if (badge[0]) badgeW = gfx.measureTextMix(badge) + 10;
-        if (badgeW > 42) badgeW = 42;
-        int titleW = gfx.measureTextMix(title) + 10;
-        if (titleW > 108 - (badgeW ? (badgeW + 4) : 0)) titleW = 108 - (badgeW ? (badgeW + 4) : 0);
-        if (titleW < 24) titleW = 24;
-        M3eKit::drawPillFilled(gfx, x + 5, 5, titleW, 14, true, true);
-        gfx.drawTextMixClipped(x + 10, 7, titleW - 10, title, false);
-        if (badgeW > 0) {
-            const int bx = x + 5 + titleW + 4;
-            M3eKit::drawSquircleOutlined(gfx, bx, 5, badgeW, 14, 7, true, true);
-            gfx.drawTextMixClipped(bx + 4, 7, badgeW - 8, badge, true);
+        int pw = gfx.measureTextMix(title) + 12;
+        if (pw > maxW) pw = maxW;
+        if (pw < 24) pw = 24;
+        if (g4) {
+            gfx.fillRoundRectGray(px, py, pw, 12, 6, GfxCanvas::GRAY_3);
+            gfx.drawTextMixClippedGray(px + 5, py + 1, pw - 9, title, GfxCanvas::GRAY_0);
+        } else {
+            gfx.fillRoundRect(px, py, pw, 12, 6, true);
+            gfx.drawTextMixClipped(px + 5, py + 1, pw - 9, title, false);
         }
-        // value: hero numeric prefix (16px) + mixed suffix
-        const char* val = sl.value[0] ? sl.value : "--";
+        return pw;
+    };
+    auto drawBigVal = [&](int x, int y, int maxW, int heroH, const char* val, bool center) {
+        const char* v = (val && val[0]) ? val : "--";
         char num[24];
         int ni = 0;
-        while (val[ni] && ni < 23) {
-            const char c = val[ni];
-            const bool ok = (c >= '0' && c <= '9') || c == '.' || c == ',' || c == '-' || c == '+' || c == ':' || c == '/' || c == ' ';
-            if (!ok) break;
-            num[ni] = c;
-            ++ni;
+        while (v[ni] && ni < 23) {
+            const char c = v[ni];
+            if (!((c >= '0' && c <= '9') || c == '-')) break;
+            num[ni++] = c;
         }
-        while (ni > 0 && num[ni - 1] == ' ') --ni;
         num[ni] = '\0';
-        // FW-13 P1: hero digits support only 0-9 and '-'. Values containing ',', '+', '/', '.', ':'
-        // (e.g. Bilibili "1,284") or wider than 98px gracefully fall back to clipped mixed text.
-        bool heroOk = (ni > 0);
-        for (int k = 0; k < ni && heroOk; ++k) {
-            const char c = num[k];
-            if (!((c >= '0' && c <= '9') || c == '-')) heroOk = false;
-        }
-        if (heroOk && M3eKit::heroMeasure(num, 16) > 98) heroOk = false;
-        if (heroOk) {
-            const int vw = M3eKit::drawHeroText(gfx, num, x + 8, 20, 16, true, true);
-            const char* suffix = val + ni;
-            while (*suffix == ' ') ++suffix;
-            if (suffix[0]) gfx.drawTextMixClipped(x + 8 + vw + 3, 23, 106 - vw, suffix, true);
+        const bool pureHero = (ni > 0 && v[ni] == '\0' && M3eKit::heroMeasure(num, heroH) <= maxW);
+        if (pureHero) {
+            const int vw = M3eKit::heroMeasure(num, heroH);
+            const int dx = center ? (x + (maxW - vw) / 2) : x;
+            M3eKit::drawHeroText(gfx, num, dx, y, heroH, true, false);
         } else {
-            gfx.drawTextMixClipped(x + 10, 24, 102, val, true);
+            const int s2w = gfx.measureTextWidth(v, 2);
+            bool asciiOnly = true;
+            for (const char* p = v; *p; ++p) if (static_cast<uint8_t>(*p) >= 0x80u) { asciiOnly = false; break; }
+            if (asciiOnly && heroH >= 16 && s2w <= maxW) {
+                const int dx = center ? (x + (maxW - s2w) / 2) : x;
+                if (g4) gfx.drawTextGray(dx, y + (heroH - 14) / 2, v, 2, GfxCanvas::GRAY_3);
+                else    gfx.drawText(dx, y + (heroH - 14) / 2, v, 2, true);
+            } else {
+                const int mw = gfx.measureTextMix(v);
+                const int dx = (center && mw < maxW) ? (x + (maxW - mw) / 2) : x;
+                if (g4) gfx.drawTextMixClippedGray(dx, y + (heroH - 10) / 2, maxW, v, GfxCanvas::GRAY_3);
+                else    gfx.drawTextMixClipped(dx, y + (heroH - 10) / 2, maxW, v, true);
+            }
         }
-        // sub line (rows 36..45 -> 2px clean gap above card bottom + pill)
-        gfx.drawTextMixClipped(x + 10, 36, 102, sl.sub[0] ? sl.sub : "--", true);
     };
-    drawCard(4, cs.slot(li));
-    drawCard(129, cs.slot(ri));
 
-    // bottom third-slot pill (full width, 14px high)
-    const CustomCardSlot& bs = cs.slot(bi);
-    char third[96];
-    if (bs.title[0] && bs.value[0]) snprintf(third, sizeof(third), "%s  %s", bs.title, bs.value);
-    else if (bs.title[0]) snprintf(third, sizeof(third), "%s  %s", bs.title, bs.sub);
-    else snprintf(third, sizeof(third), zh ? "第 %u 槽 待推送" : "SLOT %u EMPTY", static_cast<unsigned>(bi));
-    M3eKit::drawSquircleOutlined(gfx, 4, 50, 245, 12, 6, true, false);
-    gfx.drawTextMixClipped(11, 51, 232, third, true);
+    if (layout == 0) {
+        // ---- Layout 0: Dual Side-by-Side (2 pages x 2 equal L1 tonal cards, NO bottom 3rd strip!) ----
+        const CustomCardSlot& sL = cs.slot(ord[pageIdx * 2]);
+        const CustomCardSlot& sR = cs.slot(ord[pageIdx * 2 + 1]);
+        const CustomCardSlot* pair[2] = { &sL, &sR };
+        for (int i = 0; i < 2; ++i) {
+            const int x = (i == 0) ? 2 : 129;
+            const int w = 122;
+            drawTile(x, 16, w, 45, 7);
+            drawTitlePill(x + 6, 20, w - 12, *pair[i]);
+            drawBigVal(x + 6, 33, w - 12, 16, pair[i]->value, false);
+            const char* sub = pair[i]->sub[0] ? pair[i]->sub : (pair[i]->badge[0] ? pair[i]->badge : "--");
+            if (g4) gfx.drawTextMixClippedGray(x + 7, 50, w - 14, sub, GfxCanvas::GRAY_2);
+            else    gfx.drawTextMixClipped(x + 7, 50, w - 14, sub, true);
+        }
+    } else if (layout == 1) {
+        // ---- Layout 1: Dual Stacked Rows (2 pages x 2 full-width L1 horizontal bars) ----
+        const CustomCardSlot& sT = cs.slot(ord[pageIdx * 2]);
+        const CustomCardSlot& sB = cs.slot(ord[pageIdx * 2 + 1]);
+        const CustomCardSlot* pair[2] = { &sT, &sB };
+        for (int i = 0; i < 2; ++i) {
+            const int y = (i == 0) ? 16 : 40;
+            drawTile(2, y, 249, 21, 6);
+            const int pw = drawTitlePill(8, y + 4, 82, *pair[i]);
+            const int vx = 8 + pw + 8;
+            drawBigVal(vx, y + 3, 66, 15, pair[i]->value, false);
+            const char* sub = pair[i]->sub[0] ? pair[i]->sub : "--";
+            const int sw = gfx.measureTextMix(sub) + 2;
+            const int sx = max(vx + 62, 245 - min(sw, 96));
+            if (g4) gfx.drawTextMixClippedGray(sx, y + 6, 246 - sx, sub, GfxCanvas::GRAY_2);
+            else    gfx.drawTextMixClipped(sx, y + 6, 246 - sx, sub, true);
+        }
+    } else {
+        // ---- Layout 2: Single Hero Card (4 pages x 1 full-width L1 hero card!) ----
+        const CustomCardSlot& s = cs.slot(ord[pageIdx]);
+        drawTile(2, 16, 249, 45, 8);
+        const int pw = drawTitlePill(10, 21, 130, s);
+        if (s.badge[0]) {
+            const int bw = min(gfx.measureTextMix(s.badge) + 12, 80);
+            const int bx = 243 - bw;
+            if (bx > 10 + pw + 4) {
+                if (g4) {
+                    gfx.drawRoundRectGray(bx, 21, bw, 12, 6, GfxCanvas::GRAY_2);
+                    gfx.drawTextMixClippedGray(bx + 5, 22, bw - 9, s.badge, GfxCanvas::GRAY_3);
+                } else {
+                    M3eKit::drawSquircleOutlined(gfx, bx, 21, bw, 12, 6, true, false);
+                    gfx.drawTextMixClipped(bx + 5, 22, bw - 9, s.badge, true);
+                }
+            }
+        }
+        drawBigVal(14, 30, 225, 22, s.value, true);
+        const char* sub = s.sub[0] ? s.sub : "--";
+        const int sw = gfx.measureTextMix(sub);
+        const int sx = (sw < 225) ? (2 + (249 - sw) / 2) : 14;
+        if (g4) gfx.drawTextMixClippedGray(sx, 50, 225, sub, GfxCanvas::GRAY_2);
+        else    gfx.drawTextMixClipped(sx, 50, 225, sub, true);
+    }
 }
 
 
@@ -1082,6 +1394,7 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                                   const DeviceSettings& cfg, uint32_t nowMs) {
     gfx.clear(false);
     const bool zh = (cfg.language == 1);
+    const bool g4 = (cfg.grayMode != 0);
     const uint8_t card = (card_ < 6) ? card_ : 0;
     // FW-19 card switch: 140ms easeOut tick-highlight slide + 100ms content Bayer erase.
     // FW-22: transition timestamp starts at the input event (noteCardChange) so page/temp
@@ -1169,14 +1482,15 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                                static_cast<int>(cardRollPrimed_ ? cardRollPrev_ : card),
                                static_cast<int>(card),
                                topWormP, 9, 1, 3, true);
-    gfx.drawHLine(0, 13, 253, true);
+    if (g4) gfx.drawHLineGray(0, 13, 253, GfxCanvas::GRAY_1);
+    else    gfx.drawHLine(0, 13, 253, true);
 
     if (card == 0) {
-        // RL-10 archive index briefing: 3 rows y=16/28/40 (CN ink ends y=25/37/49); divider y=52; music y=55..61
-        // FW-27: 01/06 rows y=15/27/39 (end y=48), divider y=50, music y=53..62 -> >=2px pure black gap!
-        gfx.drawVLine(142, 15, 33, true);
-        gfx.drawVLine(142, 16, 45, true);
-        gfx.fillRect(4, 19, 3, 3, true);
+        // RL-10 archive index briefing: 3 rows y=15/27/39 (end y=48), divider y=50, music y=53..62
+        if (g4) gfx.drawVLineGray(142, 15, 33, GfxCanvas::GRAY_1);
+        else    gfx.drawVLine(142, 15, 33, true);
+        if (g4) gfx.fillRectGray(4, 19, 3, 3, GfxCanvas::GRAY_2);
+        else    gfx.fillRect(4, 19, 3, 3, true);
         char l1[48], l2[40], l3[40];
         if (zh) {
             const char* wc = snap.weatherOk ? briefWmoCn(snap.weatherCode) : "同步中";
@@ -1198,10 +1512,14 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             else snprintf(l3, sizeof(l3), "BILI --");
         }
         gfx.drawTextMixClipped(11, 15, 128, l1, true);
-        gfx.fillRect(4, 31, 3, 3, true);
-        gfx.drawTextMixClipped(11, 27, 128, l2, true);
-        gfx.fillRect(4, 43, 3, 3, true);
-        gfx.drawTextMixClipped(11, 39, 128, l3, true);
+        if (g4) gfx.fillRectGray(4, 31, 3, 3, GfxCanvas::GRAY_1);
+        else    gfx.fillRect(4, 31, 3, 3, true);
+        if (g4) gfx.drawTextMixClippedGray(11, 27, 128, l2, GfxCanvas::GRAY_2);
+        else    gfx.drawTextMixClipped(11, 27, 128, l2, true);
+        if (g4) gfx.fillRectGray(4, 43, 3, 3, GfxCanvas::GRAY_1);
+        else    gfx.fillRect(4, 43, 3, 3, true);
+        if (g4) gfx.drawTextMixClippedGray(11, 39, 128, l3, GfxCanvas::GRAY_2);
+        else    gfx.drawTextMixClipped(11, 39, 128, l3, true);
         char r1[32], r2[40], r3[32];
         const int pending = store_.pendingTodoCount();
         const int total = store_.todoCount();
@@ -1229,7 +1547,8 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             gfx.fillRect(150, 43, 3, 3, true);
             gfx.drawTextMixEllipsis(157, 39, 92, r3, true);
         }
-        gfx.drawHLine(4, 50, 246, true);
+        if (g4) gfx.drawHLineGray(4, 50, 246, GfxCanvas::GRAY_1);
+        else    gfx.drawHLine(4, 50, 246, true);
         gfx.fillRect(4, 58, 3, 3, true);
         gfx.drawVLine(7, 55, 7, true);
         gfx.fillRect(8, 55, 3, 2, true);
@@ -1239,7 +1558,8 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         if (hasMusic) snprintf(tm, sizeof(tm), "%02u:%02u", static_cast<unsigned>(snap.mediaPosSec / 60), static_cast<unsigned>(snap.mediaPosSec % 60));
         else snprintf(tm, sizeof(tm), "--:--");
         const int tmw = gfx.measureTextWidth(tm, 1);
-        gfx.drawText(249 - tmw, 55, tm, 1, true);
+        if (g4) gfx.drawTextGray(249 - tmw, 55, tm, 1, GfxCanvas::GRAY_2);
+        else    gfx.drawText(249 - tmw, 55, tm, 1, true);
     } else {
     // Cards 1..5: full-height Rhine dossier (bottom hint text removed; y=14..61 is available)
     // (#FW-32: header title already drawn cleanly once at x=60; duplicate draw at x=134 removed.)
@@ -1258,11 +1578,16 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             LoneTrailKit::drawInvertedBadge(gfx, (GfxCanvas::W - 64) / 2, 31, 64, 11, "NO MEDIA", nullptr, true);
             const char* wait = zh ? "打开电脑播放器后自动同步" : "OPEN PC PLAYER TO SYNC";
             const int ww = gfx.measureTextMix(wait);
-            gfx.drawTextMix((GfxCanvas::W - ww) / 2, 44, wait, true);
-            for (int x = 8; x <= 245; x += 6) gfx.drawHLine(x, 59, 3, true);
+            if (g4) gfx.drawTextMixGray((GfxCanvas::W - ww) / 2, 44, wait, GfxCanvas::GRAY_2);
+            else    gfx.drawTextMix((GfxCanvas::W - ww) / 2, 44, wait, true);
+            for (int x = 8; x <= 245; x += 6) {
+                if (g4) gfx.drawHLineGray(x, 59, 3, GfxCanvas::GRAY_1);
+                else    gfx.drawHLine(x, 59, 3, true);
+            }
         } else {
             gfx.drawTextMixEllipsis(8, 16, 236, mt, true);
-            gfx.drawTextMixEllipsis(8, 28, 236, ma, true);
+            if (g4) gfx.drawTextMixEllipsisGray(8, 28, 236, ma, GfxCanvas::GRAY_2);
+            else    gfx.drawTextMixEllipsis(8, 28, 236, ma, true);
             // #FW-34 [修-06]: centered inside h=12 drawInvertedBadge with >=2px top/bottom margin!
             const char* tag = playing ? "PLAYING" : "PAUSED";
             const int tagW = gfx.measureTextWidth(tag, 1) + 12;
@@ -1277,17 +1602,25 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                          static_cast<unsigned>(snap.mediaPosSec / 60), static_cast<unsigned>(snap.mediaPosSec % 60));
             }
             const int tw = gfx.measureTextWidth(tmBuf, 1);
-            gfx.drawText(245 - tw, 41, tmBuf, 1, true);
+            if (g4) gfx.drawTextGray(245 - tw, 41, tmBuf, 1, GfxCanvas::GRAY_2);
+            else    gfx.drawText(245 - tw, 41, tmBuf, 1, true);
             if (snap.mediaDurSec > 0) {
                 const float frac = constrain(static_cast<float>(snap.mediaPosSec) /
                                              static_cast<float>(snap.mediaDurSec), 0.0f, 1.0f);
-                gfx.drawHLine(8, 56, 238, true);
-                const int px = 8 + static_cast<int>(lroundf(frac * 237.0f));
-                if (px > 8) gfx.fillRect(8, 54, px - 8, 3, true);
-                gfx.drawVLine(px, 52, 6, true);
-                if (playing && ((nowMs / 350UL) & 1UL) == 0) gfx.setPixel(px, 51, true);
+                if (g4) {
+                    gfx.drawSwissProgressBarGray(8, 54, 238, 4, frac, true);
+                } else {
+                    gfx.drawHLine(8, 56, 238, true);
+                    const int px = 8 + static_cast<int>(lroundf(frac * 237.0f));
+                    if (px > 8) gfx.fillRect(8, 54, px - 8, 3, true);
+                    gfx.drawVLine(px, 52, 6, true);
+                    if (playing && ((nowMs / 350UL) & 1UL) == 0) gfx.setPixel(px, 51, true);
+                }
             } else {
-                for (int x = 8; x <= 245; x += 6) gfx.drawHLine(x, 56, 3, true);
+                for (int x = 8; x <= 245; x += 6) {
+                    if (g4) gfx.drawHLineGray(x, 56, 3, GfxCanvas::GRAY_1);
+                    else    gfx.drawHLine(x, 56, 3, true);
+                }
             }
         }
     } else if (card == 2) {
@@ -1424,37 +1757,47 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                 nCols++;
                 char tb[16];
                 snprintf(tb, sizeof(tb), "%d/%d", static_cast<int>(slot.tMin), static_cast<int>(slot.tMax));
-                LoneTrailKit::drawMicro35Centered(gfx, cx, 43, tb, true);
+                if (g4) gfx.drawText35Gray(cx - (static_cast<int>(strlen(tb)) * 4 - 1) / 2, 43, tb, GfxCanvas::GRAY_2, 4);
+                else    LoneTrailKit::drawMicro35Centered(gfx, cx, 43, tb, true);
                 if (zh) {
                     const char* wk = wkc[slot.weekday % 7];
                     const int ww = gfx.measureTextMix(wk);
-                    gfx.drawTextMix(bx + (25 - ww) / 2, 52, wk, true);
+                    if (g4) gfx.drawTextMixGray(bx + (25 - ww) / 2, 52, wk, GfxCanvas::GRAY_2);
+                    else    gfx.drawTextMix(bx + (25 - ww) / 2, 52, wk, true);
                 } else {
                     const char* wk = wke[slot.weekday % 7];
                     const int ww = gfx.measureTextWidth(wk, 1);
-                    gfx.drawText(bx + (25 - ww) / 2, 54, wk, 1, true);
+                    if (g4) gfx.drawTextGray(bx + (25 - ww) / 2, 54, wk, 1, GfxCanvas::GRAY_2);
+                    else    gfx.drawText(bx + (25 - ww) / 2, 54, wk, 1, true);
                 }
             }
+            // FW-36: in 4-GRAY mode -> solid L2 low-temp curve vs crisp L3 high-temp curve!
             for (int i = 0; i < nCols; ++i) {
                 if (i + 1 < nCols) {
-                    gfx.drawLine(cxs[i], yHis[i], cxs[i + 1], yHis[i + 1], true);
-                    // Dashed low-temp curve
-                    const int dx = cxs[i + 1] - cxs[i];
-                    const int dy = yLos[i + 1] - yLos[i];
-                    const int steps = (dx > 0) ? dx : 1;
-                    for (int s = 0; s <= steps; s += 3) {
-                        gfx.setPixel(cxs[i] + s, yLos[i] + (dy * s) / steps, true);
+                    if (g4) {
+                        gfx.drawLineGray(cxs[i], yLos[i], cxs[i + 1], yLos[i + 1], GfxCanvas::GRAY_2);
+                        gfx.drawLineGray(cxs[i], yHis[i], cxs[i + 1], yHis[i + 1], GfxCanvas::GRAY_3);
+                    } else {
+                        gfx.drawLine(cxs[i], yHis[i], cxs[i + 1], yHis[i + 1], true);
+                        const int dx = cxs[i + 1] - cxs[i];
+                        const int dy = yLos[i + 1] - yLos[i];
+                        const int steps = (dx > 0) ? dx : 1;
+                        for (int s = 0; s <= steps; s += 3) {
+                            gfx.setPixel(cxs[i] + s, yLos[i] + (dy * s) / steps, true);
+                        }
                     }
                 }
-                gfx.fillRect(cxs[i] - 1, yHis[i] - 1, 3, 3, true); // high-temp 3x3 node
-                gfx.fillRect(cxs[i] - 1, yLos[i] - 1, 2, 2, true); // low-temp 2x2 node
+                gfx.fillRect(cxs[i] - 1, yHis[i] - 1, 3, 3, true); // high-temp L3 3x3 node
+                if (g4) gfx.fillRectGray(cxs[i] - 1, yLos[i] - 1, 2, 2, GfxCanvas::GRAY_2);
+                else    gfx.fillRect(cxs[i] - 1, yLos[i] - 1, 2, 2, true);
             }
         } else {
             const int ww = gfx.measureTextMix(zh ? "天气同步中..." : "7-DAY SYNC...");
             gfx.drawTextMix(95 + (154 - ww) / 2, 32, zh ? "天气同步中..." : "7-DAY SYNC...", true);
         }
-        // Swiss 1px vertical axis x=91 + 3x5 slider moving with current temp.
-        gfx.drawVLine(91, 15, 47, true);
+        // Swiss 1px vertical axis x=91 (L1 in gray mode) + L3 3x5 slider moving with current temp.
+        if (g4) gfx.drawVLineGray(91, 15, 47, GfxCanvas::GRAY_1);
+        else    gfx.drawVLine(91, 15, 47, true);
         int gMin = todayLo, gMax = todayHi;
         if (futureDays > 0) { if (minAll < gMin) gMin = minAll; if (maxAll > gMax) gMax = maxAll; }
         const int gSpan = (gMax > gMin) ? (gMax - gMin) : 1;
@@ -1513,7 +1856,8 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         LoneTrailKit::drawInvertedBadge(gfx, 98, 49, 26, 10, comfTag, nullptr, true);
 
         // Clean 1px vertical Swiss divider
-        gfx.drawVLine(129, 15, 46, true);
+        if (g4) gfx.drawVLineGray(129, 15, 46, GfxCanvas::GRAY_1);
+        else    gfx.drawVLine(129, 15, 46, true);
 
         // Right column (x=135..250): 3 structured Swiss parameter rows (HUMID / LIGHT / SOC)
         char vHum[16], vLux[16], vSoc[16];
@@ -1537,7 +1881,8 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
             if (rows[r].extra) {
                 LoneTrailKit::drawInvertedBadge(gfx, 239, rows[r].y, 11, 10, rows[r].extra, nullptr, true);
             }
-            gfx.drawHLine(135, rows[r].y + 12, 115, true);
+            if (g4) gfx.drawHLineGray(135, rows[r].y + 12, 115, GfxCanvas::GRAY_1);
+            else    gfx.drawHLine(135, rows[r].y + 12, 115, true);
         }
     } else if (card == 4) {
         // #FW-31 [修-03]: 05/06 摘要 — 3 configurable layouts + true 2/4-segment page indicator bar (zero fake /100!)
@@ -1624,7 +1969,8 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                 LoneTrailKit::drawInvertedBadgeMix(gfx, x + 2, 16, tw, 12, tStr, true);
                 char tagCh[4];
                 snprintf(tagCh, sizeof(tagCh), "S%u", static_cast<unsigned>(slotIdx + 1));
-                gfx.drawText35(x + w - 10, 19, tagCh, true, 4);
+                if (g4) gfx.drawText35Gray(x + w - 10, 19, tagCh, GfxCanvas::GRAY_1, 4);
+                else    gfx.drawText35(x + w - 10, 19, tagCh, true, 4);
 
                 char numPart[20], unitPart[24];
                 size_t ni = 0;
@@ -1644,11 +1990,13 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                     gfx.drawTextMixEllipsis(x + 2, 32, w - 4, cs.value, true);
                 }
                 if (cs.sub[0]) {
-                    gfx.drawTextMixEllipsis(x + 2, 46, w - 4, cs.sub, true);
+                    if (g4) gfx.drawTextMixEllipsisGray(x + 2, 46, w - 4, cs.sub, GfxCanvas::GRAY_2);
+                    else    gfx.drawTextMixEllipsis(x + 2, 46, w - 4, cs.sub, true);
                 }
             };
             drawHalfCard(2, 121, ord[pageIdx * 2]);
-            gfx.drawVLine(126, 16, 40, true);
+            if (g4) gfx.drawVLineGray(126, 16, 40, GfxCanvas::GRAY_1);
+            else    gfx.drawVLine(126, 16, 40, true);
             gfx.fillRect(125, 33, 3, 5, true);
             drawHalfCard(130, 121, ord[pageIdx * 2 + 1]);
             drawSummaryWorm(2, pageIdx, 16, 4);
@@ -1702,7 +2050,10 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                 }
             };
             drawRowCard(16, ord[pageIdx * 2]);
-            for (int dx = 4; dx < 249; dx += 4) gfx.drawHLine(dx, 36, 2, true);
+            for (int dx = 4; dx < 249; dx += 4) {
+                if (g4) gfx.drawHLineGray(dx, 36, 2, GfxCanvas::GRAY_1);
+                else    gfx.drawHLine(dx, 36, 2, true);
+            }
             drawRowCard(39, ord[pageIdx * 2 + 1]);
             drawSummaryWorm(2, pageIdx, 16, 4);
         } else {
@@ -1792,31 +2143,51 @@ void AppBriefing::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
                 if (idx >= nOrd) break;
                 const SdDataStore::TodoItem& ti = store_.todoAt(order[idx]);
                 const int y = 15 + r * 15;
-                gfx.drawRect(8, y + 4, 6, 6, true);
-                if (ti.done) gfx.fillRect(9, y + 5, 4, 4, true);
-                gfx.drawTextMixEllipsis(18, y + 2, 230, ti.text, true);
+                const bool isSelRow = (selRow >= 0 && selRow < 3 && r == selRow);
+                if (isSelRow) {
+                    // #FW-38A: crisp L3 solid bar + L0 black text (no gray-on-gray XOR invert!)
+                    gfx.fillRect(4, y, 245, 14, true);
+                    gfx.drawRect(8, y + 4, 6, 6, false);
+                    if (ti.done) gfx.fillRect(9, y + 5, 4, 4, false);
+                    gfx.drawTextMixEllipsis(18, y + 2, 230, ti.text, false);
+                } else if (g4 && ti.done) {
+                    // FW-36: completed todos softly recede to L1 (33%) so pending items pop crisply at L3!
+                    gfx.drawRectGray(8, y + 4, 6, 6, GfxCanvas::GRAY_1);
+                    gfx.fillRectGray(9, y + 5, 4, 4, GfxCanvas::GRAY_1);
+                    gfx.drawTextMixEllipsisGray(18, y + 2, 230, ti.text, GfxCanvas::GRAY_1);
+                } else {
+                    gfx.drawRect(8, y + 4, 6, 6, true);
+                    if (ti.done) gfx.fillRect(9, y + 5, 4, 4, true);
+                    gfx.drawTextMixEllipsis(18, y + 2, 230, ti.text, true);
+                }
             }
-        if (selRow >= 0 && selRow < 3 && (winStart + selRow) < nOrd) {
-            const int barY = constrain(static_cast<int>(lroundf(todoSelY_.val)), 15, 45);
-            gfx.invertRect(4, barY, 245, 14);
-        }
         }
     }
     } // end card != 0 dossier block
-    // FW-19: 100ms lightweight Bayer erase over content area y=14..62 on card switch.
+    // FW-19 / FW-38A: card switch wipe — true 4-level fade in gray mode, Bayer erase only in 1-bit!
     const uint32_t wipeEl = nowMs - wipeStartMs_;
     if (wipeEl < 100UL) {
-        static const uint8_t BAYER4[4][4] = {
-            { 0,  8,  2, 10},
-            {12,  4, 14,  6},
-            { 3, 11,  1,  9},
-            {15,  7, 13,  5}
-        };
-        const int th = static_cast<int>((wipeEl * 17UL) / 100UL);
-        for (int y = 14; y < GfxCanvas::H; ++y) {
-            for (int x = 0; x < GfxCanvas::W; ++x) {
-                if (!gfx.getPixel(x, y)) continue;
-                if (BAYER4[y & 3][x & 3] >= th) gfx.setPixel(x, y, false);
+        if (g4) {
+            const int keepLv = (wipeEl < 35UL) ? 1 : ((wipeEl < 70UL) ? 2 : 3);
+            for (int y = 14; y < GfxCanvas::H; ++y) {
+                for (int x = 0; x < GfxCanvas::W; ++x) {
+                    const uint8_t lv = gfx.getPixelGray(x, y);
+                    if (lv > keepLv) gfx.setPixelGray(x, y, static_cast<uint8_t>(keepLv));
+                }
+            }
+        } else {
+            static const uint8_t BAYER4[4][4] = {
+                { 0,  8,  2, 10},
+                {12,  4, 14,  6},
+                { 3, 11,  1,  9},
+                {15,  7, 13,  5}
+            };
+            const int th = static_cast<int>((wipeEl * 17UL) / 100UL);
+            for (int y = 14; y < GfxCanvas::H; ++y) {
+                for (int x = 0; x < GfxCanvas::W; ++x) {
+                    if (!gfx.getPixel(x, y)) continue;
+                    if (BAYER4[y & 3][x & 3] >= th) gfx.setPixel(x, y, false);
+                }
             }
         }
     }

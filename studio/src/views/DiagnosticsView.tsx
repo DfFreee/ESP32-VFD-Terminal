@@ -106,7 +106,7 @@ export function DiagnosticsView({
       <section className="studio-card p-5">
         <div className="mb-3 flex items-center gap-2">
           <Activity className="h-4 w-4 text-[var(--teal)]" />
-          <h3 className="text-sm font-semibold">主环路与驱动耗时遥测（#FW-26/27）</h3>
+          <h3 className="text-sm font-semibold">主环路与驱动耗时遥测</h3>
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <DiagCell label="loopMaxMs" value={status?.loopMaxMs ?? 0} suffix=" ms" />
@@ -140,7 +140,7 @@ export function DiagnosticsView({
             </h3>
             {mode === 'usb' && (
               <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] text-[var(--accent)]">
-                {usbBridgeReady ? 'UsbBridge 已激活' : '等待 #STUDIO-02 UsbBridge 固件'}
+                {usbBridgeReady ? 'UsbBridge 已激活' : '等待 USB 直连桥固件响应'}
               </span>
             )}
           </div>
@@ -158,7 +158,7 @@ export function DiagnosticsView({
           {serialLogs.length === 0 ? (
             <div className="text-[#4b7c77]">
               {mode === 'usb'
-                ? '尚未打开 USB 串口。点击顶部「连接」选择 ESP32-S3 (COM / VID:303A) 即可查看实时日志；固件升级至 #STUDIO-02 后自动解锁 USB 60FPS 镜像与免 Wi-Fi 操控。'
+                ? '尚未打开 USB 串口。点击顶部「连接」选择 ESP32-S3 (COM / VID:303A) 即可查看实时日志并启用 USB 60FPS 镜像与免 Wi-Fi 操控。'
                 : '暂无事件日志。连接 Wi-Fi 设备或切换操作后，连接事件与响应将在此滚动显示。'}
             </div>
           ) : (

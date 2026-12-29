@@ -15,6 +15,7 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const SERVICE_KEYS = ['pcmon', 'audio', 'lyrics', 'notify'];
 const MAX_LOGS = 60;
@@ -107,7 +108,7 @@ export function detectLegacyTray() {
 export function createCompanionManager(studioRoot) {
   const resolved = resolveCompanionDir(studioRoot);
   const statePath = path.join(studioRoot, '.companion-state.json');
-  let targetHost = process.env.VFD_HOST || '192.168.137.63';
+  let targetHost = process.env.VFD_HOST || 'vfd.local';
 
   try {
     if (fs.existsSync(statePath)) {
@@ -348,6 +349,16 @@ export const CHINA_CITIES_FALLBACK = [
   { name: '郑州', adm1: '河南省', adm2: '郑州', country: '中国', lat: 34.7466, lon: 113.6253, locId: '101180101' },
   { name: '青岛', adm1: '山东省', adm2: '青岛', country: '中国', lat: 36.0671, lon: 120.3826, locId: '101120201' },
   { name: '济南', adm1: '山东省', adm2: '济南', country: '中国', lat: 36.6512, lon: 117.1201, locId: '101120101' },
+  { name: '市中区', adm1: '山东省', adm2: '济南', country: '中国', lat: 36.6512, lon: 117.1201, locId: '101120102' },
+  { name: '枣庄', adm1: '山东省', adm2: '枣庄', country: '中国', lat: 34.8105, lon: 117.3238, locId: '101121401' },
+  { name: '市中区', adm1: '山东省', adm2: '枣庄', country: '中国', lat: 34.8632, lon: 117.5562, locId: '101121402' },
+  { name: '薛城区', adm1: '山东省', adm2: '枣庄', country: '中国', lat: 34.7985, lon: 117.2623, locId: '101121403' },
+  { name: '滕州', adm1: '山东省', adm2: '枣庄', country: '中国', lat: 35.1079, lon: 117.1666, locId: '101121405' },
+  { name: '西湖区', adm1: '浙江省', adm2: '杭州', country: '中国', lat: 30.2593, lon: 120.1302, locId: '101210101' },
+  { name: '烟台', adm1: '山东省', adm2: '烟台', country: '中国', lat: 37.4638, lon: 121.4479, locId: '101120501' },
+  { name: '潍坊', adm1: '山东省', adm2: '潍坊', country: '中国', lat: 36.7067, lon: 119.1619, locId: '101120601' },
+  { name: '临沂', adm1: '山东省', adm2: '临沂', country: '中国', lat: 35.1047, lon: 118.3564, locId: '101120901' },
+  { name: '济宁', adm1: '山东省', adm2: '济宁', country: '中国', lat: 35.4149, lon: 116.5871, locId: '101120701' },
   { name: '厦门', adm1: '福建省', adm2: '厦门', country: '中国', lat: 24.4798, lon: 118.0894, locId: '101230201' },
   { name: '福州', adm1: '福建省', adm2: '福州', country: '中国', lat: 26.0745, lon: 119.2965, locId: '101230101' },
   { name: '合肥', adm1: '安徽省', adm2: '合肥', country: '中国', lat: 31.8206, lon: 117.2272, locId: '101220101' },
@@ -376,22 +387,105 @@ export const CHINA_CITIES_FALLBACK = [
   { name: '台北', adm1: '台湾', adm2: '台北', country: '中国', lat: 25.0330, lon: 121.5654, locId: '101340101' },
 ];
 
+export function splitCnCityQuery(raw) {
+  let s = String(raw || '').trim().replace(/[\s,，　]+/g, '');
+  let prov = '';
+  for (const suffix of ['省', '自治区', '特别行政区']) {
+    const idx = s.indexOf(suffix);
+    if (idx > 0 && idx + suffix.length < s.length) {
+      prov = s.slice(0, idx + suffix.length);
+      s = s.slice(idx + suffix.length);
+      break;
+    }
+  }
+  let adm = '';
+  let loc = s;
+  for (const sep of ['市', '盟', '地区']) {
+    const idx = s.indexOf(sep);
+    if (idx > 0 && idx + sep.length < s.length) {
+      adm = s.slice(0, idx);
+      loc = s.slice(idx + sep.length);
+      break;
+    }
+  }
+  if (!adm && loc.endsWith('市') && loc.length > 2) loc = loc.slice(0, -1);
+  return { prov, adm, loc };
+}
+
+export function searchCitiesOffline(q) {
+  const query = String(q || '').trim();
+  if (!query) return [];
+  const { prov, adm, loc } = splitCnCityQuery(query);
+  const locShort = loc.replace(/[区县市]$/, '');
+  const qLow = query.toLowerCase();
+  const scored = [];
+  for (const c of CHINA_CITIES_FALLBACK) {
+    let score = 0;
+    if (c.locId === qLow) score = 100;
+    else if (adm && c.adm2.includes(adm) && (c.name === loc || c.name.includes(loc) || (locShort && c.name.includes(locShort)))) score = 95;
+    else if (c.name === query || c.name === loc) score = 90;
+    else if (loc && c.name.includes(loc)) score = 70;
+    else if (adm && c.adm2.includes(adm)) score = 50;
+    else if (locShort && locShort.length >= 2 && (c.name.includes(locShort) || c.adm2.includes(locShort))) score = 45;
+    else if (c.name.includes(query) || c.adm1.includes(query) || c.adm2.includes(query)) score = 30;
+    if (score > 0) {
+      if (prov && c.adm1.includes(prov.replace(/省$/, ''))) score += 10;
+      scored.push({ score, item: c });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.item.locId.localeCompare(b.item.locId));
+  return scored.slice(0, 8).map((x) => x.item);
+}
+
 export async function searchCitiesOnline({ q, source = 0, qwHost = '', qwKey = '' }) {
   const query = String(q || '').trim();
-  if (!query) return { ok: true, source: 'empty', results: [] };
+  if (!query) return { ok: true, source: 'empty', error: null, results: [] };
+  const { prov, adm, loc } = splitCnCityQuery(query);
+  let lastErr = null;
+  void source;
 
-  // 1) Try QWeather GeoAPI if user provided host + key
-  if (Number(source) === 0 && qwHost && qwKey) {
-    try {
-      const cleanHost = qwHost.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
-      const url = `https://${cleanHost}/geo/v2/city/lookup?location=${encodeURIComponent(query)}&number=8&lang=zh`;
-      const res = await fetch(url, { headers: { 'X-QW-Api-Key': qwKey }, signal: AbortSignal.timeout(4500) });
-      if (res.ok) {
-        const j = await res.json();
-        if (j.code === '200' && Array.isArray(j.location)) {
+  // 1) Try QWeather GeoAPI when host + key are provided (compound-query aware!)
+  if (qwHost && qwKey) {
+    const cleanHost = qwHost.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+    const cands = [];
+    if (adm && loc) {
+      cands.push({ loc, adm });
+      const shortLoc = loc.replace(/[区县]$/, '');
+      if (shortLoc !== loc && shortLoc.length >= 2) cands.push({ loc: shortLoc, adm });
+    }
+    cands.push({ loc: query, adm: '' });
+    if (adm) cands.push({ loc: adm, adm: '' });
+    for (const c of cands) {
+      try {
+        let url = `https://${cleanHost}/geo/v2/city/lookup?location=${encodeURIComponent(c.loc)}&number=8&lang=zh`;
+        if (c.adm) url += `&adm=${encodeURIComponent(c.adm)}`;
+        const res = await fetch(url, {
+          headers: { 'X-QW-Api-Key': qwKey },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) {
+          lastErr = `和风 HTTP ${res.status}`;
+          break;
+        }
+        const rawBuf = Buffer.from(await res.arrayBuffer());
+        if (rawBuf.length > 512 * 1024) {
+          lastErr = '和风响应超出 512KB 安全上限';
+          break;
+        }
+        const jsonBuf = rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b
+          ? zlib.gunzipSync(rawBuf, { maxOutputLength: 512 * 1024 })
+          : rawBuf;
+        const j = JSON.parse(jsonBuf.toString('utf8'));
+        if (j.code !== '200') {
+          lastErr = `和风错误码 ${j.code}`;
+          break;
+        }
+        if (Array.isArray(j.location) && j.location.length > 0) {
           return {
             ok: true,
             source: 'qweather',
+            error: null,
+            queryUsed: c.adm ? `${c.adm} / ${c.loc}` : c.loc,
             results: j.location.map((it) => ({
               name: it.name || '',
               adm1: it.adm1 || '',
@@ -403,52 +497,57 @@ export async function searchCitiesOnline({ q, source = 0, qwHost = '', qwKey = '
             })),
           };
         }
+      } catch (e) {
+        lastErr = `和风网络错误: ${e.message}`;
+        break;
       }
-    } catch {
-      // fall through to Open-Meteo
     }
   }
 
-  // 2) Try Open-Meteo Geocoding API (keyless)
-  try {
-    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=8&language=zh&format=json`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
-    if (res.ok) {
+  // 2) Try Open-Meteo Geocoding API (keyless, compound-query aware!)
+  const names = adm && loc ? [loc, adm, query] : [loc, query].filter((v, i, a) => v && a.indexOf(v) === i);
+  const provShort = prov.replace(/(省|自治区)$/, '');
+  for (const name of names) {
+    try {
+      const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=10&language=zh&format=json`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) {
+        if (!lastErr) lastErr = `Open-Meteo HTTP ${res.status}`;
+        continue;
+      }
       const j = await res.json();
       if (Array.isArray(j.results) && j.results.length > 0) {
-        return {
-          ok: true,
-          source: 'open-meteo',
-          results: j.results.map((it) => ({
-            name: it.name || '',
-            adm1: it.admin1 || '',
-            adm2: it.admin2 || '',
-            country: it.country || '',
-            lat: Number(it.latitude || 0),
-            lon: Number(it.longitude || 0),
-            locId: '',
-          })),
-        };
+        const items = j.results.map((it) => ({
+          name: it.name || '',
+          adm1: it.admin1 || '',
+          adm2: it.admin2 || '',
+          country: it.country || '',
+          lat: Number(it.latitude || 0),
+          lon: Number(it.longitude || 0),
+          locId: '',
+        }));
+        if (adm || provShort) {
+          items.sort((a, b) => {
+            const ah = adm && (a.adm2.includes(adm) || a.name.includes(adm)) ? 0 : 1;
+            const bh = adm && (b.adm2.includes(adm) || b.name.includes(adm)) ? 0 : 1;
+            const ap = provShort && a.adm1.includes(provShort) ? 0 : 1;
+            const bp = provShort && b.adm1.includes(provShort) ? 0 : 1;
+            return ah - bh || ap - bp;
+          });
+        }
+        return { ok: true, source: 'open-meteo', error: lastErr, queryUsed: name, results: items.slice(0, 8) };
       }
+    } catch (e) {
+      if (!lastErr) lastErr = `Open-Meteo 网络错误: ${e.message}`;
     }
-  } catch {
-    // fall through to offline fallback
   }
 
-  // 3) Graceful offline fallback (42 major Chinese cities)
-  const qLow = query.toLowerCase();
-  const hits = CHINA_CITIES_FALLBACK.filter(
-    (c) =>
-      c.name.includes(query) ||
-      c.adm1.includes(query) ||
-      c.adm2.includes(query) ||
-      c.locId.includes(qLow),
-  );
-  return {
-    ok: true,
-    source: 'offline-fallback',
-    results: hits.length > 0 ? hits.slice(0, 8) : CHINA_CITIES_FALLBACK.slice(0, 6),
-  };
+  // 3) Honest offline fallback (NEVER returns unrelated Beijing/Shanghai/Guangzhou/Shenzhen!)
+  const offline = searchCitiesOffline(query);
+  if (offline.length > 0) {
+    return { ok: true, source: 'offline-fallback', error: lastErr, queryUsed: query, results: offline };
+  }
+  return { ok: false, source: 'not-found', error: lastErr || `未找到「${query}」`, queryUsed: query, results: [] };
 }
 
 // ============================================================================

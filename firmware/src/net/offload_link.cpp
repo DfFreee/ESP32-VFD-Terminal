@@ -135,7 +135,7 @@ bool OffloadLink::resolveHostCached(const char* host, uint32_t nowMs, IPAddress&
         return true;
     }
 
-    // Hostname path (e.g. "urn220e"): run DNS off-core on Core 0 so Core 1 VFD stays 30 FPS!
+    // Hostname path (e.g. LAN host): run DNS off-core on Core 0 so Core 1 VFD stays 30 FPS!
     if (resolving_) return false;
     if (lastResolveAttemptMs_ != 0 && (nowMs - lastResolveAttemptMs_) < 60000) {
         return false;
@@ -328,7 +328,7 @@ int8_t OffloadLink::loop(uint32_t nowMs,
         }
     }
 
-    // Send lightweight 24B state uplink to urn220e at 30Hz (or immediately on shake!).
+    // Send lightweight 24B state uplink to LAN offload host at 30Hz (or immediately on shake!).
     // FW-11: no offloaded page remains -> always idle at 2 Hz.
     const bool netReady = snap.wifiConnected || snap.apMode;
     (void)menuOpen;
@@ -385,6 +385,7 @@ bool OffloadLink::isActiveFor(AppId activeApp, uint32_t nowMs) const {
 
 void OffloadLink::blitToCanvas(GfxCanvas& gfx) const {
     memcpy(gfx.raw(), remoteFb_, BoardPins::VFD_FB_BYTES);
+    if (gfx.rawLsb()) memcpy(gfx.rawLsb(), remoteFb_, BoardPins::VFD_FB_BYTES);
 }
 
 bool OffloadLink::isAgentOnline(uint8_t svcId, uint32_t nowMs) const {

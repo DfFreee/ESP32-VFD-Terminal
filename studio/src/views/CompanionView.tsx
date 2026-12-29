@@ -59,10 +59,10 @@ function fmtSec(sec?: number): string {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
-export function CompanionView({ status, defaultHost = '192.168.137.63', onPostApi }: CompanionViewProps) {
+export function CompanionView({ status, defaultHost = 'vfd.local', onPostApi }: CompanionViewProps) {
   const [localSt, setLocalSt] = useState<LocalCompanionStatus | null>(null);
   const [localOnline, setLocalOnline] = useState(false);
-  const [host, setHost] = useState(defaultHost.split(':')[0] || '192.168.137.63');
+  const [host, setHost] = useState(defaultHost.split(':')[0] || 'vfd.local');
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const [logSvc, setLogSvc] = useState<'pcmon' | 'audio' | 'lyrics' | 'notify'>('pcmon');

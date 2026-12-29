@@ -69,13 +69,45 @@ public:
     //    Invoked right before vfd.setPower(false). Touches ZERO pixels and keeps GRAM intact.
     void playSleepTransition(VfdGp1247& vfd, uint8_t sleepStyle, uint8_t curBri, bool fxEnabled);
 
+    // #FW-40: 4-level grayscale CRT/VFD beam collapse sleep transition (~380ms)
+    //   0-130ms stepped decay -> 130-270ms vertical beam + L1 halo -> 270-380ms center dot L3->L2->L1->L0
+    void playGraySleepTransition(VfdGp1247& vfd, GfxCanvas& gfx, uint8_t sleepStyle, uint8_t curBri, bool fxEnabled);
+
+    // #FW-42: Pure, zero-heap 4-level Neon Tube COLD_START_HARD + EMP + HTML agedBallast engine
+    static void renderGrayBallastBootFrame(GfxCanvas& gfx,
+                                           const uint8_t snapMsb[VfdGp1247::BANDS][VfdGp1247::WIDTH],
+                                           const uint8_t snapLsb[VfdGp1247::BANDS][VfdGp1247::WIDTH],
+                                           uint32_t elapsedMs, uint32_t totalMs = 1060,
+                                           float empOverride = -1.0f, uint32_t seed = 0x5A3F19C7UL);
+    // #FW-42: Pure 4-level EMP horizontal tearing + snow noise + AC ripple + single-tube drop overlay
+    static void renderGrayEmpOverlay(GfxCanvas& gfx, float empEnergy, int dropTube, uint32_t frameTick);
+    // #FW-42 / #FW-43 / #FW-44: Steady-state single-digit aging twitch (STRICTLY clipped inside digitRect!)
+    static void applyGrayBallastTwitch(GfxCanvas& gfx, uint32_t nowMs, uint8_t agedBallast,
+                                       int8_t forceMode = -1, SparkCb sparkCb = nullptr,
+                                       uint8_t agingFreq = 1,
+                                       int16_t rx0 = -1, int16_t ry0 = -1, int16_t rx1 = -1, int16_t ry1 = -1);
+    void triggerEmpPulse(uint32_t nowMs, float strength = 1.0f, bool allowTubeDrop = true);
+    void triggerShortEmp(uint32_t nowMs, float strength = 0.45f) { triggerEmpPulse(nowMs, strength, false); }
+    void applyEmpIfActive(GfxCanvas& gfx, uint32_t nowMs);
+    bool isEmpActive() const { return empEnergy_ >= 0.01f; }
+    SparkCb sparkCallback() const { return sparkCb_; }
+    static void renderGraySleepFrame(GfxCanvas& gfx,
+                                     const uint8_t snapMsb[VfdGp1247::BANDS][VfdGp1247::WIDTH],
+                                     const uint8_t snapLsb[VfdGp1247::BANDS][VfdGp1247::WIDTH],
+                                     uint32_t elapsedMs, uint32_t totalMs = 380);
+    static void renderGrayWakeFrame(GfxCanvas& gfx,
+                                    const uint8_t snapMsb[VfdGp1247::BANDS][VfdGp1247::WIDTH],
+                                    const uint8_t snapLsb[VfdGp1247::BANDS][VfdGp1247::WIDTH],
+                                    uint32_t elapsedMs, uint32_t totalMs = 320);
+
     // 3. V3.8.30-R2 Multi-zone asynchronous ignition.
     //    `gfx` must already hold the fully rendered target frame: it is snapshotted into the
     //    static 2KB wakeSnapFb_, then the panel buffer is zeroed so every zone can be composed
     //    from black. A ~150 ms silent dark HV preheat runs before t = 0.
     //    zones == nullptr / zoneCount == 0 -> one clean whole-screen HV arc strike.
     void beginWakeIgnition(VfdGp1247& vfd, GfxCanvas& gfx, uint8_t igniteStyle, uint8_t agedBallast,
-                           uint8_t targetBri, const WakeZone* zones, uint8_t zoneCount);
+                           uint8_t targetBri, const WakeZone* zones, uint8_t zoneCount,
+                           bool isBallastBoot = false, uint16_t ballastDurationMs = 1060);
     void tickWake(VfdGp1247& vfd, GfxCanvas& gfx, uint32_t nowMs);
     void cancelWake(VfdGp1247& vfd);
     bool isWakeActive() const { return wakeActive_; }
@@ -112,6 +144,7 @@ private:
     static constexpr uint16_t PREHEAT_MS       = 150;
     static constexpr uint16_t OVERDRIVE_MS     = 40;
     static constexpr uint16_t MIN_FRAME_MS     = 28;
+    static constexpr uint16_t MIN_FRAME_GRAY_MS = 16; // FW-37: 60FPS true 4-level cold-cathode ignition
 
     uint32_t wakeRand(uint8_t zoneIdx, uint16_t salt) const;
     void     waitTick(uint16_t ms);
@@ -124,6 +157,9 @@ private:
     bool     wakeActive_    = false;
     bool     wakeBrightness_= false;  // true while we own HW brightness (ignition in progress)
     bool     wakeOverdrive_ = false;
+    bool     wakeBallastMode_ = false; // #FW-40: 960ms 4-level thermal ballast boot vs 320ms gentle wake
+    bool     wakeStrike1Done_ = false;
+    bool     wakeStrike2Done_ = false;
     bool     waitPowerOk_   = false;
 
     uint32_t wakeStartMs_    = 0;     // t = 0 reference (after preheat)
@@ -140,4 +176,13 @@ private:
     uint32_t wakeSeed_       = 0x5A3F19C7UL;
     ActiveZone wakeZones_[MAX_IGNITE_ZONES]{};
     uint8_t  wakeSnapFb_[VfdGp1247::BANDS][VfdGp1247::WIDTH]{};
+    uint8_t  wakeSnapLsb_[VfdGp1247::BANDS][VfdGp1247::WIDTH]{}; // FW-37: dual-plane tonal snapshot
+    bool     wakeSnapGray_ = false;
+    // #FW-42: independent EMP pulse state (zero heap, decays *= 0.94 per ~16ms frame)
+    float    empEnergy_ = 0.0f;
+    uint32_t empLastTickMs_ = 0;
+    uint32_t empFrameTick_ = 0;
+    int8_t   empDropTube_ = -1;
+    uint8_t  empDropFrames_ = 0;
+    uint32_t empRng_ = 0x7F4A7C15UL;
 };

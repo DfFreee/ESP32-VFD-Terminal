@@ -715,9 +715,59 @@ export function HardwareDebugView({ status, mode, wifiHost, onPostApi }: Hardwar
               <button type="button" onClick={() => copySnippet('python')} className="studio-btn text-[11px]">
                 <Copy className="h-3 w-3" /> 复制 Python 示例
               </button>
+              <button
+                type="button"
+                className="studio-btn text-[11px]"
+                onClick={() => {
+                  const W = 253;
+                  const H = 63;
+                  const px = new Uint8Array(W * H);
+                  for (let y = 0; y < H; y++) {
+                    for (let x = 0; x < W; x++) {
+                      const band = Math.min(3, Math.floor((x * 4) / W));
+                      const border = x === 0 || x === W - 1 || y === 0 || y === H - 1;
+                      px[y * W + x] = border ? 3 : band;
+                    }
+                  }
+                  let bin = '';
+                  for (let i = 0; i < px.length; i++) bin += String.fromCharCode(px[i]);
+                  const hdrs: Record<string, string> = { 'Content-Type': 'application/json' };
+                  if (apiSt.requireKey && apiSt.apiKey) hdrs['X-API-Key'] = apiSt.apiKey;
+                  void fetch(`http://127.0.0.1:${apiSt.port}/v1/canvas/frame`, {
+                    method: 'POST',
+                    headers: hdrs,
+                    body: JSON.stringify({ pixels: btoa(bin) }),
+                  })
+                    .then((r) => (r.ok ? toast.success('已推送 4 阶灰度测试图（5秒无新帧自动归还）') : toast.error(`推送失败 HTTP ${r.status}`)))
+                    .catch(() => toast.error('推送失败，请确认设备已连接'));
+                }}
+              >
+                测试推 4 阶灰度图
+              </button>
+              <button
+                type="button"
+                className="studio-btn text-[11px]"
+                onClick={() => {
+                  const hdrs: Record<string, string> = { 'Content-Type': 'application/json' };
+                  if (apiSt.requireKey && apiSt.apiKey) hdrs['X-API-Key'] = apiSt.apiKey;
+                  void fetch(`http://127.0.0.1:${apiSt.port}/v1/canvas/release`, {
+                    method: 'POST',
+                    headers: hdrs,
+                    body: '{}',
+                  })
+                    .then((r) => (r.ok ? toast.success('已释放外部画布，恢复时钟显示') : toast.error(`释放失败 HTTP ${r.status}`)))
+                    .catch(() => toast.error('释放失败'));
+                }}
+              >
+                释放画布
+              </button>
               <span className="self-center font-mono text-[10px] text-[var(--text-muted)]">
                 文档：studio/OPEN_API.md · 规范：/v1/openapi.json
               </span>
+            </div>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] px-2.5 py-2 font-mono text-[10px] text-[var(--text-muted)]">
+              外部 4 阶画布：<code>POST /v1/canvas/frame</code>（4048B 原始 2-bit 或 JSON <code>{`{"pixels":"<15939B b64>"}`}</code>）·{' '}
+              <code>POST /v1/canvas/release</code>（释放归还）· <code>GET /v1/input/events?since=0</code>（实机拨轮按键回传）
             </div>
 
             <div className="max-h-36 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-2 font-mono text-[10px]">

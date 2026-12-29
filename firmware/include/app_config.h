@@ -120,7 +120,10 @@ inline const char* appIdName(AppId id, uint8_t lang = 0, uint8_t uiTheme = 0) {
 // v20 (FW-12): appended unified 12H/24H clock format switch (clock24h) for all 3 clock dials; v19 prefix stays byte-identical.
 // v21 (FW-17): appended Lone Trail dual-UI tail (uiTheme/pageAnimMode/rhineBootAnim) after clock24h; v20 prefix stays 100% byte-readable.
 // v22 (FW-24): official PCB1 V2.2 WS-001 wheel direction calibration (wheelSwapLR default 1 -> 0); layout identical to v21.
-constexpr uint16_t SETTINGS_SCHEMA_VERSION = 23;
+// v24 (FW-35): true 4-level BAM hardware grayscale (grayMode).
+// v25 (FW-43): appended neon tube FX preferences tail (bootSfxEn/ballastAgingEn/ballastAgingFreq); v24 prefix stays byte-identical.
+// v26 (FW-44): appended wakeAnimMode (0=soft spark 320ms default, 1=crisp neon ignition 680ms); v25 prefix stays byte-identical.
+constexpr uint16_t SETTINGS_SCHEMA_VERSION = 26;
 
 static inline bool isValidBiliUidStr(const char* s) {
     if (!s) return false;
@@ -198,9 +201,9 @@ struct DeviceSettings {
     bool oceanRealTide;       // True (default): real M2 lunar semi-diurnal tide + spring/neap volume
     int16_t oceanTideOffsetMin; // Coastal high-tide phase offset in minutes (-360..+360)
 
-    // V3.4 LAN Compute Offload Host (e.g. urn220e N100 Win11 LTSC) + Auto Failover
-    bool offloadEnabled;      // True (default): seamlessly accept urn220e frames; auto-fallback in 1.5s
-    char offloadHost[48];     // Default "urn220e" (hostname or IPv4)
+    // V3.4 LAN Compute Offload Host (optional LAN host) + Auto Failover
+    bool offloadEnabled;      // True (default): accept LAN offload frames; auto-fallback in 1.5s
+    char offloadHost[48];     // Default "" (hostname or IPv4 configured by user)
 
     // V3.7 Outdoor Weather Clock City Configuration (Open-Meteo keyless plain-HTTP)
     char weatherCity[32];     // Default "上海" (supports Chinese & English city names)
@@ -254,8 +257,8 @@ struct DeviceSettings {
     uint16_t autoMaxBright     = 480;// 0..500 GL5528 auto upper bound
 
     // V4.0 FW-10 (Schema v19) — appended at the very tail so v18 binary prefix stays 100% readable.
-    char     biliUid[16]        = "0"; // numeric UID 1..15 digits, no Cookie/WBI needed
-    bool     biliEnabled        = true;         // native ESP32 low-frequency HTTPS task
+    char     biliUid[16]        = "";    // numeric UID 1..15 digits, user-configured (empty = disabled)
+    bool     biliEnabled        = false; // native ESP32 low-frequency HTTPS task
     uint16_t biliIntervalMin    = 10;           // 1..1440 minutes (default 10m anti-412)
     uint8_t  biliCardSlot       = 1;            // bind CustomCardStore slot 0..3 (default slot 1)
 
@@ -270,6 +273,17 @@ struct DeviceSettings {
     // V4.0 FW-31 (Schema v23) — appended at the very tail so v22 binary prefix stays 100% readable.
     uint8_t  summaryLayout      = 0;               // 0=双卡并排(2页×2卡), 1=上下双栏(2页×2卡), 2=单卡巨幕(4页×1卡)
     uint8_t  summaryOrder[4]    = {0, 1, 2, 3};    // 无重复排列 0..3，决定 05/06 摘要双卡分组与顺序
+
+    // V4.0 FW-35 (Schema v24) — true 4-level BAM hardware grayscale (74.7 Hz @ VFD_INT=224 Hz)
+    uint8_t  grayMode           = 1;               // 0=1-BIT 60FPS, 1=4-GRAY 75Hz (default 1)
+
+    // V4.0 FW-43 (Schema v25) — neon tube physical FX user preferences (zero-loss tail)
+    bool     bootSfxEn          = true;            // true=play arc SFX on cold-start / FX:COLDSTART
+    bool     ballastAgingEn     = true;            // true=enable steady-state single-digit aging twitch
+    uint8_t  ballastAgingFreq   = 1;               // 0=极低(0.3%), 1=低(0.8%), 2=中(1.5%), 3=高(2.8%)
+
+    // V4.0 FW-44 (Schema v26) — wake animation style (0=柔光快醒 320ms default, 1=老式荧光管启辉 680ms)
+    uint8_t  wakeAnimMode       = 0;               // 0=soft wake (default), 1=crisp neon ignition
 
     static bool isValidSummaryOrder(const uint8_t ord[4]) {
         uint8_t bits = 0;
@@ -403,7 +417,6 @@ struct DeviceSettings {
     void setV34OffloadDefaults() {
         offloadEnabled = true;
         memset(offloadHost, 0, sizeof(offloadHost));
-        strncpy(offloadHost, "urn220e", sizeof(offloadHost) - 1);
         setV37WeatherDefaults();
     }
 
@@ -449,8 +462,7 @@ struct DeviceSettings {
         setV40Defaults();
         // FW-10 v19 tail defaults
         memset(biliUid, 0, sizeof(biliUid));
-        strncpy(biliUid, "0", sizeof(biliUid) - 1);
-        biliEnabled = true;
+        biliEnabled = false;
         biliIntervalMin = 10;
         biliCardSlot = 1;
         // FW-12 v20 tail default
@@ -462,6 +474,14 @@ struct DeviceSettings {
         // FW-31 v23 tail defaults
         summaryLayout = 0;
         summaryOrder[0] = 0; summaryOrder[1] = 1; summaryOrder[2] = 2; summaryOrder[3] = 3;
+        // FW-35 v24 tail default
+        grayMode = 1;
+        // FW-43 v25 tail defaults
+        bootSfxEn = true;
+        ballastAgingEn = true;
+        ballastAgingFreq = 1;
+        // FW-44 v26 tail default
+        wakeAnimMode = 0;
     }
 };
 
@@ -533,6 +553,8 @@ struct SensorSnapshot {
     uint32_t vfdAvgBytesPerFrame = 0;
     uint32_t vfdLastFrameUs = 0;
     float vfdIntHz = 0.0f;            // measured GPIO13 frame-sync INT frequency
+    float vfdBamHz = 0.0f;            // measured 2-bit BAM 4-level grayscale refresh rate
+    bool  vfdGrayActive = false;      // true when hardware BAM flipping is actively running
 
     // Network
     bool wifiConnected = false;
@@ -544,7 +566,7 @@ struct SensorSnapshot {
     uint8_t oceanTidePct = 55;
     bool oceanTideRising = true;
 
-    // Live LAN Edge-Offload telemetry (urn220e <-> ESP32-S3 failover status)
+    // Live LAN Edge-Offload telemetry (LAN host <-> ESP32-S3 failover status)
     bool offloadActive = false;
     float offloadFps = 0.0f;
     char offloadPeer[24] = "";
