@@ -7,6 +7,7 @@
 // ============================================================================
 #include <Arduino.h>
 #include <Preferences.h>
+#include <nvs.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <sys/time.h>
@@ -182,8 +183,6 @@ static constexpr uint8_t LAB_GAME   = 3;
 static constexpr uint8_t LAB_PLUGIN = 4;
 static constexpr uint8_t LAB_BASE_COUNT = 4;
 static constexpr uint8_t LAB_ITEM_COUNT = 5;
-static bool     gClockStyleDirty = false;
-static uint32_t gClockStyleDirtyAtMs = 0;
 static uint32_t gPendingPluginRestartMs = 0;
 static uint8_t labActiveCount() {
     return pluginSlot().inspect().installed ? LAB_ITEM_COUNT : LAB_BASE_COUNT;
@@ -259,12 +258,15 @@ static uint8_t migrateAppIndexV6toV7(uint8_t old) {
 }
 
 static void saveSettings();
+static void saveClockStyleFast(uint8_t style);
 static void syncMenuTargets(bool snapNow);
 
 static void loadSettings() {
     gCfg.setDefaults();
     bool migrated = false;
     bool didMigrate = false;
+    bool hasClkKey = false;
+    uint8_t clkKeyVal = 0;
     if (gPrefs.begin("vfdterm", true)) {
         const size_t len = gPrefs.getBytesLength("cfg");
         if (len > 0) {
@@ -475,7 +477,14 @@ static void loadSettings() {
                 gCfg = tmp;
             }
         }
+        if (gPrefs.isKey("clk_s")) {
+            hasClkKey = true;
+            clkKeyVal = gPrefs.getUChar("clk_s", gCfg.clockStyle);
+        }
         gPrefs.end();
+    }
+    if (hasClkKey) {
+        gCfg.clockStyle = clkKeyVal;
     }
     if (!DeviceSettings::isValidPageOrder(gCfg.pageOrder)) {
         // FW-19: migrate legacy 6-slot v21 order (drop INBOX=9, preserve surviving relative order,
@@ -522,6 +531,8 @@ static void loadSettings() {
     if (gCfg.defaultApp >= static_cast<uint8_t>(AppId::COUNT) || !isMainRingApp(gCfg.defaultApp)) {
         gCfg.defaultApp = static_cast<uint8_t>(AppId::CLOCK);
     }
+    // Clamp uiTheme BEFORE computing maxClock so M3E 4/4 (clockStyle==3) is never mis-clamped!
+    if (gCfg.uiTheme > 1) gCfg.uiTheme = 0;
     const uint8_t maxClock = (gCfg.uiTheme == 0) ? 3 : 2;
     if (gCfg.clockStyle > maxClock) gCfg.clockStyle = 0;
     gCfg.buzzerMaskHi &= 0x01u;
@@ -529,7 +540,6 @@ static void loadSettings() {
         gCfg.setBuzzerMask(BZM_WHEEL_CLICK);
     }
     // FW-17 v21 & FW-31 v23 tail clamps
-    if (gCfg.uiTheme > 1) gCfg.uiTheme = 0;
     if (gCfg.pageAnimMode > 2) gCfg.pageAnimMode = 2;
     if (gCfg.summaryLayout > 2) gCfg.summaryLayout = 0;
     if (gCfg.grayMode > 1) gCfg.grayMode = 1;
@@ -593,13 +603,53 @@ static void loadSettings() {
         gCfg.weatherLat = 31.23f;
         gCfg.weatherLon = 121.47f;
     }
-    if (didMigrate) saveSettings(); // FW-13/FW-24: persist migrated v22 blob once (never on normal boot)
+    if (didMigrate) saveSettings(); // FW-13/FW-24: persist migrated blob once (never on normal boot)
+    nvs_stats_t nvsSt{};
+    if (nvs_get_stats(nullptr, &nvsSt) == ESP_OK) {
+        Serial.printf("[BOOT] Restored uiTheme=%u clockStyle=%u (clkKey=%d nvsUsed=%u nvsFree=%u nvsTotal=%u cfgSize=%u)\n",
+                      static_cast<unsigned>(gCfg.uiTheme), static_cast<unsigned>(gCfg.clockStyle),
+                      hasClkKey ? static_cast<int>(clkKeyVal) : -1,
+                      static_cast<unsigned>(nvsSt.used_entries), static_cast<unsigned>(nvsSt.free_entries),
+                      static_cast<unsigned>(nvsSt.total_entries), static_cast<unsigned>(sizeof(DeviceSettings)));
+    } else {
+        Serial.printf("[BOOT] Restored uiTheme=%u clockStyle=%u (clkKey=%d nvsStats=ERR cfgSize=%u)\n",
+                      static_cast<unsigned>(gCfg.uiTheme), static_cast<unsigned>(gCfg.clockStyle),
+                      hasClkKey ? static_cast<int>(clkKeyVal) : -1,
+                      static_cast<unsigned>(sizeof(DeviceSettings)));
+    }
+}
+
+static void saveClockStyleFast(uint8_t style) {
+    if (gPrefs.begin("vfdterm", false)) {
+        const size_t w = gPrefs.putUChar("clk_s", style);
+        gPrefs.end();
+        Serial.printf("[NVS] clk_s=%u wrote=%u\n", static_cast<unsigned>(style), static_cast<unsigned>(w));
+    }
 }
 
 static void saveSettings() {
     gCfg.version = SETTINGS_SCHEMA_VERSION;
     if (gPrefs.begin("vfdterm", false)) {
-        gPrefs.putBytes("cfg", &gCfg, sizeof(DeviceSettings));
+        gPrefs.putUChar("clk_s", gCfg.clockStyle);
+        size_t wrote = gPrefs.putBytes("cfg", &gCfg, sizeof(DeviceSettings));
+        if (wrote != sizeof(DeviceSettings)) {
+            nvs_stats_t st{};
+            nvs_get_stats(nullptr, &st);
+            Serial.printf("[NVS] WARN putBytes(cfg) wrote=%u/%u used=%u free=%u total=%u -> evicting weather cache\n",
+                          static_cast<unsigned>(wrote), static_cast<unsigned>(sizeof(DeviceSettings)),
+                          static_cast<unsigned>(st.used_entries), static_cast<unsigned>(st.free_entries),
+                          static_cast<unsigned>(st.total_entries));
+            gPrefs.remove("wx24");
+            gPrefs.remove("wx7d");
+            gPrefs.remove("wx_cache");
+            gPrefs.remove("wx_daily");
+            wrote = gPrefs.putBytes("cfg", &gCfg, sizeof(DeviceSettings));
+            nvs_get_stats(nullptr, &st);
+            Serial.printf("[NVS] RETRY putBytes(cfg) wrote=%u/%u used=%u free=%u total=%u\n",
+                          static_cast<unsigned>(wrote), static_cast<unsigned>(sizeof(DeviceSettings)),
+                          static_cast<unsigned>(st.used_entries), static_cast<unsigned>(st.free_entries),
+                          static_cast<unsigned>(st.total_entries));
+        }
         gPrefs.end();
     }
 }
@@ -1113,7 +1163,10 @@ static void triggerThemeSwitch(uint8_t newTheme, uint32_t nowMs) {
     // 2) flip theme immediately (persist NVS AFTER 420ms transition so 60FPS never stalls!)
     gCfg.uiTheme = newTheme;
     // #FW-45: clamp M3E dial 3 (4/4 Live Earth) when switching to Rhine/Ark (3 dials: 0..2)
-    if (newTheme == 1 && gCfg.clockStyle > 2) gCfg.clockStyle = 0;
+    if (newTheme == 1 && gCfg.clockStyle > 2) {
+        gCfg.clockStyle = 0;
+        saveClockStyleFast(0);
+    }
     gThemeSaveDueMs = nowMs + 600UL;
     if (gMenuOpen) syncMenuTargets(true); // #FW-38A: re-snap menu capsule Y/W to new theme metrics immediately!
     // 3) render new-theme dual-plane screen
@@ -1765,8 +1818,9 @@ static void dispatchWheelEvent(WheelEvent ev, uint32_t nowMs) {
                     const uint8_t st = (gCfg.clockStyle < 4) ? gCfg.clockStyle : 0;
                     showToast((gCfg.language == 1) ? CLK_CN[st] : CLK_EN[st], 950);
                 }
-                gClockStyleDirty = true;
-                gClockStyleDirtyAtMs = millis();
+                // 0ms immediate 1-byte NVS persistence + full cfg save (zero 2s debounce loss on RST/unplug!)
+                saveClockStyleFast(gCfg.clockStyle);
+                saveSettings();
             } else if (gActiveAppId == AppId::PCMON && ev == WheelEvent::OK_SHORT) {
                 static const char* const PCM_CN[4] = {"1/4 实时示波", "2/4 双环仪表", "3/4 三栏概览", "4/4 四轨负载"};
                 static const char* const PCM_EN[4] = {"1/4 WAVEFORM", "2/4 DUAL RINGS", "3/4 TRI-PANEL", "4/4 QUAD BARS"};
@@ -2264,8 +2318,12 @@ void setup() {
     if (gCfg.buzzerEnabled(BZM_BOOT_CHORD)) gBuzzer.playBootChord();
 
     {
+        if (gCfg.uiTheme > 1) gCfg.uiTheme = 0;
         const uint8_t maxClock = (gCfg.uiTheme == 0) ? 3 : 2;
-        if (gCfg.clockStyle > maxClock) gCfg.clockStyle = 0;
+        if (gCfg.clockStyle > maxClock) {
+            gCfg.clockStyle = 0;
+            saveClockStyleFast(0);
+        }
     }
     gActiveAppId = AppId::CLOCK;
     gApps[static_cast<int>(gActiveAppId)]->onEnter(gSnap, gCfg);
@@ -2603,10 +2661,6 @@ void loop() {
     // 5. Render active app + Astra-Lite overlay + Todo alert flash + dirty-band differential blit
     if (gThemeSaveDueMs != 0 && static_cast<int32_t>(nowMs - gThemeSaveDueMs) >= 0) {
         gThemeSaveDueMs = 0;
-        saveSettings();
-    }
-    if (gClockStyleDirty && static_cast<int32_t>(nowMs - gClockStyleDirtyAtMs) >= 2000) {
-        gClockStyleDirty = false;
         saveSettings();
     }
     bool didRender = false;

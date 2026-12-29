@@ -52,7 +52,7 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>GP1247AI v1.1</title>
+<title>GP1247AI v1.2.1</title>
 <style>
 :root{--bg:#090d0e;--card:#12191b;--alt:#0d1315;--bd:#223033;--fg:#eaf7f3;--mu:#8aa39d;--ac:#38e8b8;--acBg:#11362d;--warn:#f5b041;--bad:#ef6461}
 @media(prefers-color-scheme:light){:root{--bg:#f4f7f6;--card:#fff;--alt:#ebf1ef;--bd:#cddad6;--fg:#11211d;--mu:#4f6661;--ac:#0d8a6a;--acBg:#dcf4ed;--warn:#b7730c;--bad:#c0392b}}
@@ -85,7 +85,7 @@ input[type=range]{padding:0;accent-color:var(--ac)}
 </style></head><body>
 <div class="wrap">
   <header>
-    <div class="brand"><span id="dot" class="dot"></span><div><h1>GP1247AI 应急控制台 v1.1</h1><div id="hdrSub" class="sub">等待连接设备...</div></div></div>
+    <div class="brand"><span id="dot" class="dot"></span><div><h1>GP1247AI 应急控制台 v1.2.1</h1><div id="hdrSub" class="sub">等待连接设备...</div></div></div>
     <div class="row"><span id="mStat" class="pill">MIRROR --</span><span id="tStat" class="pill">--:--</span></div>
   </header>
 
@@ -123,8 +123,8 @@ input[type=range]{padding:0;accent-color:var(--ac)}
     <section class="card">
       <div class="ch"><h2>显示、主题与声效</h2><span id="briLbl" class="pill">PWM --</span></div>
       <div class="g2">
-        <button id="th0" onclick="setCfg({uiTheme:0})">M3E 圆润</button>
-        <button id="th1" onclick="setCfg({uiTheme:1})">孤星莱茵</button>
+        <button id="th0" onclick="setCfg({uiTheme:0})">简洁现代</button>
+        <button id="th1" onclick="setCfg({uiTheme:1})">高对比工业</button>
       </div>
       <div class="g4">
         <button id="lg1" onclick="setCfg({lang:1})">简体中文</button>
@@ -235,7 +235,7 @@ input[type=range]{padding:0;accent-color:var(--ac)}
 <script>
 const W=253,H=63,FB=2024,PAL4=[[6,14,12],[20,96,78],[44,184,148],[96,255,214]],PAL1=[[6,14,12],[96,255,214]];
 const WX=[['sunny','晴天'],['clear_night','晴夜'],['cloudy','多云'],['overcast','阴天'],['rain','中雨'],['heavy_rain','暴雨'],['snow','雪天'],['thunder','雷暴'],['fog','大雾']];
-let S={},ws=null,wsTimer=null,lastMsb=new Uint8Array(FB),lastLsb=new Uint8Array(FB),isGray=true,wsOk=false,httpTmr=null,fCnt=0,fT0=performance.now();
+let S={},ws=null,wsTimer=null,lastFb=new Uint8Array(FB*2),hasFull=false,isGray=true,wsOk=false,httpTmr=null,fCnt=0,fT0=performance.now();
 const $=id=>document.getElementById(id),cv=$('cv'),ctx=cv.getContext('2d'),img=ctx.createImageData(W,H);
 WX.forEach(([k,n])=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>wxDemo(k);$('wxBtns').appendChild(b);});
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1800);}
@@ -248,24 +248,27 @@ function drawFb(msb,lsb,g2){
   fCnt++;const dt=performance.now()-fT0;
   if(dt>=800){$('mStat').textContent=`${wsOk?'WS':'HTTP'} ${(fCnt*1000/dt).toFixed(1)} fps`;fCnt=0;fT0=performance.now();}
 }
-function rleDec(src,off,dst){let i=off,o=0;const n=dst.length;while(i<src.length&&o<n){const c=src[i++];if(c&128){const len=(c&127)+1;const v=src[i++]||0;for(let k=0;k<len&&o<n;k++)dst[o++]^=v;}else{const len=c+1;for(let k=0;k<len&&o<n&&i<src.length;k++)dst[o++]^=src[i++];}}return i;}
+function rleDec(src,off,dst,outLen){let i=off,o=0;while(i<src.length&&o<outLen){const c=src[i++];if(c<128){o+=c+1;}else{const n=c-127;for(let k=0;k<n&&o<outLen&&i<src.length;k++)dst[o++]^=src[i++];}}return o;}
 function onWsBin(buf){
   const u=new Uint8Array(buf);if(u.length<8||u[0]!==0x56||u[1]!==0x4D)return;
   const fl=u[2],g2=!!(fl&0x10),diff=!!(fl&1);
   if(!diff){
-    if(g2&&u.length>=8+FB*2){lastMsb.set(u.subarray(8,8+FB));lastLsb.set(u.subarray(8+FB,8+FB*2));isGray=true;}
-    else if(u.length>=8+FB){lastMsb.set(u.subarray(8,8+FB));lastLsb.fill(0);isGray=false;}
+    if(g2&&u.length>=8+FB*2){lastFb.set(u.subarray(8,8+FB*2),0);isGray=true;hasFull=true;}
+    else if(u.length>=8+FB){lastFb.set(u.subarray(8,8+FB),0);lastFb.fill(0,FB);isGray=false;hasFull=true;}
+    else return;
   }else{
-    if(g2){const p=rleDec(u,8,lastMsb);rleDec(u,p,lastLsb);isGray=true;}
-    else{rleDec(u,8,lastMsb);lastLsb.fill(0);isGray=false;}
+    if(!hasFull)return;
+    rleDec(u,8,lastFb,g2?FB*2:FB);
+    if(!g2)lastFb.fill(0,FB);
+    isGray=g2;
   }
-  drawFb(lastMsb,lastLsb,isGray);
+  drawFb(lastFb.subarray(0,FB),lastFb.subarray(FB,FB*2),isGray);
 }
 async function pullHttp(){
   if(wsOk)return;
   try{const r=await fetch('/api/screen?t='+Date.now(),{cache:'no-store'});const b=new Uint8Array(await r.arrayBuffer());
-    if(b.length>=FB*2){lastMsb.set(b.subarray(0,FB));lastLsb.set(b.subarray(FB,FB*2));drawFb(lastMsb,lastLsb,true);}
-    else if(b.length>=FB){lastMsb.set(b.subarray(0,FB));lastLsb.fill(0);drawFb(lastMsb,lastLsb,false);}
+    if(b.length>=FB*2){lastFb.set(b.subarray(0,FB*2),0);isGray=true;hasFull=true;drawFb(lastFb.subarray(0,FB),lastFb.subarray(FB,FB*2),true);}
+    else if(b.length>=FB){lastFb.set(b.subarray(0,FB),0);lastFb.fill(0,FB);isGray=false;hasFull=true;drawFb(lastFb.subarray(0,FB),lastFb.subarray(FB,FB*2),false);}
   }catch(_){}
 }
 function startWs(){
@@ -290,9 +293,9 @@ async function fx(cmd){try{await fetch('/api/fx?cmd='+cmd,{method:'POST'});toast
 async function wxDemo(cmd){try{await fetch('/api/wxdemo?cmd='+encodeURIComponent(cmd),{method:'POST'});toast(cmd==='off'?'已恢复真实天气':'已切换试播：'+cmd);}catch(_){toast('天气试播失败');}}
 async function saveWifi(){const s=$('wSsid').value.trim();if(!s){toast('请输入 SSID');return;}await post('/api/wifi',{ssid:s,pass:$('wPass').value});toast('Wi-Fi 已保存，设备重启中');}
 async function saveWx(){
-  const o={wxCity:$('wxCity').value.trim(),qwLocId:$('qwLocId').value.trim(),qwHost:$('qwHost').value.trim()};
+  const o={wxCity:$('wxCity').value.trim(),qwLocId:$('qwLocId').value.trim(),qwHost:$('qwHost').value.trim(),wxRefresh:1};
   if($('qwKey').value.trim())o.qwKey=$('qwKey').value.trim();
-  await post('/api/weather',o);toast('天气设置已更新');setTimeout(loadStatus,400);
+  await post('/api/settings',o);toast('天气设置已保存并刷新');setTimeout(loadStatus,400);
 }
 async function rebootDev(){if(!confirm('确认重启设备？'))return;await post('/api/control',{cmd:'R'});toast('设备重启中...');}
 function mark(id,on){const el=$(id);if(el)el.classList.toggle('on',!!on);}

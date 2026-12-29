@@ -963,7 +963,7 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
            "\"autoB\":%s,\"minB\":%u,\"maxB\":%u,\"manualB\":%u,\"manualLevel\":%u,\"ldrLux\":%.1f,\"autoTarget\":%u,"
            "\"buzVol\":%u,\"buzClick\":%s,\"buzzerMask\":%u,\"dndMute\":%s,\"sitMin\":%u,\"bamLab\":%s,"
            "\"radarSleep\":%s,\"radarSec\":%u,\"shift\":%s,\"clock24h\":%s,"
-           "\"uiTheme\":%u,\"pageAnimMode\":%u,\"rhineBootAnim\":%s,"
+           "\"uiTheme\":%u,\"clockStyle\":%u,\"pageAnimMode\":%u,\"rhineBootAnim\":%s,"
            "\"tubeFx\":%u,\"tubeIgn\":%u,\"tubeSlp\":%u,\"tubeAge\":%u,\"wheelSwap\":%u,"
            "\"oceanWave\":%s,\"oceanTide\":%s,\"tideOff\":%d,\"tidePct\":%u,\"tideRising\":%s,"
            "\"offloadEn\":%s,\"offloadHost\":",
@@ -979,7 +979,7 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
            static_cast<unsigned>(cfg_.sit_remind_min), bStr(cfg_.bam_lab_mode),
            bStr(cfg_.radarSleepEnabled), static_cast<unsigned>(cfg_.radarTimeoutSec),
            bStr(cfg_.burnInShiftEnabled), bStr(cfg_.clock24h),
-           static_cast<unsigned>(cfg_.uiTheme), static_cast<unsigned>(cfg_.pageAnimMode),
+           static_cast<unsigned>(cfg_.uiTheme), static_cast<unsigned>(cfg_.clockStyle), static_cast<unsigned>(cfg_.pageAnimMode),
            bStr(cfg_.rhineBootAnim),
            static_cast<unsigned>(cfg_.tubeFxEnabled), static_cast<unsigned>(cfg_.tubeIgniteStyle),
            static_cast<unsigned>(cfg_.tubeSleepStyle), static_cast<unsigned>(cfg_.tubeAgedBallast),
