@@ -1,6 +1,11 @@
 # ESP32-VFD-Terminal — Open-Source GP1247AI Desktop VFD Display
 
-[简体中文](README.md) | **English** | [Build Guide (CN)](docs/BUILD_GUIDE.md) | [Firmware Architecture (CN)](firmware/README.md) | [Developer Guide (CN)](docs/DEVELOPER_GUIDE.md)
+[简体中文](README.md) | **English** | [Build Guide (CN)](docs/BUILD_GUIDE.md) | [Firmware Architecture (CN)](firmware/README.md) | [Developer Guide (CN)](docs/DEVELOPER_GUIDE.md) | [Hardware Demo Video (Bilibili)](https://b23.tv/fMRJmNO)
+
+> **Community & Demo**
+>
+> - **Real Hardware Video Demo**: [Bilibili — Open-Source Desktop VFD Terminal Full Ecosystem Demo](https://b23.tv/fMRJmNO)
+> - **QQ Community Group**: `1108119652`
 
 > **About This Project**
 >
@@ -16,7 +21,17 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 
 ---
 
-## Live Hardware Render Previews
+## Hardware Photos & Live Render Previews
+
+- **Real Hardware Demo Video**: [Watch on Bilibili](https://b23.tv/fMRJmNO)
+
+### Real Hardware Photos (Without Enclosure Yet)
+| Front (Futaba GP1247AI VFD Panel) | Back (PCB1 V2.2 Mainboard) |
+| :---: | :---: |
+| ![Hardware Front](docs/images/hardware_front_real.jpg) | ![Hardware Back](docs/images/hardware_back_real.jpg) |
+
+### On-Device Emergency WebUI vs. Desktop GP1247AI Studio
+![WebUI vs Studio Comparison](docs/images/webui_vs_studio_compare.jpg)
 
 ### High-Contrast Industrial Theme (75Hz 4-Level Grayscale)
 ![Industrial UI Preview](docs/images/industrial_ui_preview.png)

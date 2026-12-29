@@ -1,6 +1,11 @@
 # GP1247AI 桌面 VFD 荧光屏多功能终端
 
-**简体中文** | [English](README_EN.md) | [图文复刻指南](docs/BUILD_GUIDE.md) | [固件架构](firmware/README.md) | [二次开发指南](docs/DEVELOPER_GUIDE.md)
+**简体中文** | [English](README_EN.md) | [图文复刻指南](docs/BUILD_GUIDE.md) | [固件架构](firmware/README.md) | [二次开发指南](docs/DEVELOPER_GUIDE.md) | [实机视频 (B站)](https://b23.tv/fMRJmNO)
+
+> **交流与讨论**
+>
+> - **实机演示视频**：[【[全开源] 一款拥有完整生态的桌面级 VFD 终端 - 哔哩哔哩】](https://b23.tv/fMRJmNO)
+> - **DIY 复刻交流 QQ 群**：`1108119652`（欢迎来交流打板焊接、固件玩法与自定义插件！）
 
 > **关于本项目**
 >
@@ -16,7 +21,17 @@
 
 ---
 
-## 实机渲染效果一览
+## 效果展示
+
+- **实机视频**：[【[全开源] 一款拥有完整生态的桌面级 VFD 终端 - 哔哩哔哩】](https://b23.tv/fMRJmNO)
+
+### 实物图（暂未装外壳）
+| 正面（GP1247AI 荧光玻璃屏） | 背面（PCB1 V2.2 主板） |
+| :---: | :---: |
+| ![实物正面](docs/images/hardware_front_real.jpg) | ![实物背面](docs/images/hardware_back_real.jpg) |
+
+### 板端应急 WebUI 与桌面端 GP1247AI Studio 对比
+![WebUI 与桌面端 Studio 对比](docs/images/webui_vs_studio_compare.jpg)
 
 ### 高对比工业风格界面（75Hz 真四级硬件灰度）
 ![工业风格界面效果](docs/images/industrial_ui_preview.png)
