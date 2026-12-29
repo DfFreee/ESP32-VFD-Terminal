@@ -1872,13 +1872,39 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         bool drop = false, core = false;
         evalDigitTubeFx(i, tubeFxOn, boltElMs, drop, core);
         if (drop) {
-            gfx.fillRect(bx, by, w, h, false);
+            // #FW-46: Skip drawing struck digit completely so clouds & rain behind stay 100% intact!
         } else if (core) {
-            // #FW-44: TRUE inset inner neon filament skeleton (NO hollow drawRect box!)
-            M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[i]),
-                                  bx, by, h, true, false);
-            if (gfx.grayEnabled()) {
-                VfdTubeFx::applyGrayBallastTwitch(gfx, nowMs, 2, 1, nullptr, 3, bx, by, bx + w - 1, by + h - 1);
+            // #FW-46: Non-destructive isolated single-digit inner neon filament skeleton (ZERO L0 cloud carving!)
+            GfxCanvas sg(gClockFgMask);
+            sg.clear(false);
+            M3eKit::drawHeroGlyph(sg, static_cast<char>('0' + curDigits_[i]), bx, by, h, true, false);
+            const int x0 = (bx < 0) ? 0 : bx;
+            const int y0 = (by < 0) ? 0 : by;
+            const int x1 = (bx + w > GfxCanvas::W) ? GfxCanvas::W : (bx + w);
+            const int y1 = (by + h > GfxCanvas::H) ? GfxCanvas::H : (by + h);
+            const bool isArcFlash = (boltStartMs_ != 0 && boltElMs < 90UL && ((nowMs / 24UL) & 1UL));
+            const int arcShift = (boltStartMs_ != 0 && boltElMs < 140UL) ? (((nowMs / 32UL) & 1UL) ? 1 : -1) : 0;
+            for (int py = y0; py < y1; ++py) {
+                for (int px = x0; px < x1; ++px) {
+                    if (!sg.getPixel(px, py)) continue;
+                    // Distance-to-background check (dist>=3 inner filament for 46px hero!)
+                    bool inner3 = true;
+                    for (int dy = -2; dy <= 2 && inner3; ++dy) {
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const int qx = px + dx, qy = py + dy;
+                            if (qx < 0 || qx >= GfxCanvas::W || qy < 0 || qy >= GfxCanvas::H || !sg.getPixel(qx, qy)) {
+                                inner3 = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!inner3) continue;
+                    const int dxOut = px + (isArcFlash ? arcShift : 0);
+                    if (dxOut >= 0 && dxOut < GfxCanvas::W) {
+                        if (gfx.grayEnabled()) gfx.setPixelGray(dxOut, py, isArcFlash ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1);
+                        else                   gfx.setPixel(dxOut, py, true);
+                    }
+                }
             }
         } else if (prog[i] < 1.0f && prevDigits_[i] != curDigits_[i]) {
             gfx.fillRect(bx, by, w, h, false);
@@ -1899,9 +1925,9 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
             M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[i]),
                                   bx, by, h, true, true);
         }
-        const float sev = queryEmpSeverity(i, tubeFxOn, boltElMs);
-        if (sev > 0.0f) {
-            applyEmpGlitch(gfx, bx, by, w, h, boltElMs, nowMs, tubeFxOn, sev);
+        if (!tubeFxOn) {
+            const float sev = queryEmpSeverity(i, false, boltElMs);
+            if (sev > 0.0f) applyEmpGlitch(gfx, bx, by, w, h, boltElMs, nowMs, false, sev);
         }
     }
 
@@ -1921,7 +1947,7 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
         bool drop = false, core = false;
         evalDigitTubeFx(6, tubeFxOn, boltElMs, drop, core);
         if (drop) {
-            gfx.fillRect(bx, by, w, h, false);
+            // #FW-46: Skip colon cleanly without carving a black hole into clouds behind!
         } else if (colonOn) {
             const float xc = bx + w * 0.5f;
             const float rc = core ? 2.0f : 4.4f;
@@ -1934,9 +1960,9 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
             M3eKit::drawCircleFill(gfx, xc, y1, rc, true);
             M3eKit::drawCircleFill(gfx, xc, y2, rc, true);
         }
-        const float sev = queryEmpSeverity(6, tubeFxOn, boltElMs);
-        if (sev > 0.0f) {
-            applyEmpGlitch(gfx, bx, by, w, h, boltElMs, nowMs, tubeFxOn, sev);
+        if (!tubeFxOn) {
+            const float sev = queryEmpSeverity(6, false, boltElMs);
+            if (sev > 0.0f) applyEmpGlitch(gfx, bx, by, w, h, boltElMs, nowMs, false, sev);
         }
     }
 
@@ -1955,13 +1981,25 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
             bool drop = false, core = false;
             evalDigitTubeFx(idx, tubeFxOn, boltElMs, drop, core);
             if (drop) {
-                gfx.fillRect(bx, by, w, h, false);
+                // #FW-46: Skip drawing seconds digit cleanly without black rectangle hole
             } else if (core) {
-                // #FW-44: TRUE inset inner neon filament skeleton (NO hollow drawRect box!)
-                M3eKit::drawHeroGlyph(gfx, static_cast<char>('0' + curDigits_[idx]),
-                                      bx, by, h, true, false);
-                if (gfx.grayEnabled()) {
-                    VfdTubeFx::applyGrayBallastTwitch(gfx, nowMs, 2, 1, nullptr, 3, bx, by, bx + w - 1, by + h - 1);
+                GfxCanvas sg(gClockFgMask); sg.clear(false);
+                M3eKit::drawHeroGlyph(sg, static_cast<char>('0' + curDigits_[idx]), bx, by, h, true, false);
+                const int x0 = (bx < 0) ? 0 : bx;
+                const int y0 = (by < 0) ? 0 : by;
+                const int x1 = (bx + w > GfxCanvas::W) ? GfxCanvas::W : (bx + w);
+                const int y1 = (by + h > GfxCanvas::H) ? GfxCanvas::H : (by + h);
+                for (int py = y0; py < y1; ++py) {
+                    for (int px = x0; px < x1; ++px) {
+                        if (!sg.getPixel(px, py)) continue;
+                        // Keep inner filament pixels (dist>=2 for 20px seconds)
+                        bool inner2 = (px > 0 && px + 1 < GfxCanvas::W && py > 0 && py + 1 < GfxCanvas::H &&
+                                       sg.getPixel(px - 1, py) && sg.getPixel(px + 1, py) &&
+                                       sg.getPixel(px, py - 1) && sg.getPixel(px, py + 1));
+                        if (!inner2) continue;
+                        if (gfx.grayEnabled()) gfx.setPixelGray(px, py, GfxCanvas::GRAY_1);
+                        else                   gfx.setPixel(px, py, true);
+                    }
                 }
             } else if (prog[idx] < 1.0f && prevDigits_[idx] != curDigits_[idx]) {
                 gfx.fillRect(bx, by, w, h, false);
@@ -2002,9 +2040,9 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
                                           bx, by, h, true, true);
                 }
             }
-            const float sev = queryEmpSeverity(idx, tubeFxOn, boltElMs);
-            if (sev > 0.0f) {
-                applyEmpGlitch(gfx, bx, by, w, h, boltElMs, nowMs, tubeFxOn, sev);
+            if (!tubeFxOn) {
+                const float sev = queryEmpSeverity(idx, false, boltElMs);
+                if (sev > 0.0f) applyEmpGlitch(gfx, bx, by, w, h, boltElMs, nowMs, false, sev);
             }
             sx += w + smGap;
         }
@@ -2221,28 +2259,23 @@ void AppClock::renderPsClock(GfxCanvas& gfx, const SensorSnapshot& snap, const D
                 }
             }
         }
-        // FW-05: real NotificationInbox unread 8-lobe flower badge
+        // FW-05 / FW-46: exact odd-symmetric solid 8-lobe flower badge wrapping centered 3x5 digit
         if (snap.unreadNotifCount > 0) {
             const int bx = 57 + lx;
             const int by = 51 + ly;
-            M3eKit::drawCircleFill(gfx, bx, by, 6.4f, false);
-            M3eKit::drawScallop8(gfx, bx, by, 5, nowMs * 0.0016f, true);
+            M3eKit::drawCircleFill(gfx, bx + 0.5f, by + 0.5f, 7.1f, false);
+            M3eKit::drawScallop8(gfx, bx, by, 6, 0.0f, true);
             char nb[4];
             snprintf(nb, sizeof(nb), "%u", static_cast<unsigned>(snap.unreadNotifCount > 9 ? 9 : snap.unreadNotifCount));
             gfx.drawText35(bx - 1, by - 2, nb, false, 4);
         }
 
-        // EMP glitch on left column
-        const float leftSev = queryEmpSeverity(7, tubeFxOn, boltElMs);
-        if (leftSev > 0.0f) {
-            bool leftDrop = false, leftCore = false;
-            if (tubeFxOn) queryEmpTubeState(boltElMs, leftSev, leftDrop, leftCore);
-            if (leftDrop) {
-                gfx.fillRect(2 + lx, 1 + ly, 64, 55, false);
-            } else if (leftCore) {
-                for (int yy = 2 + ly; yy < 56 + ly; yy += 2) gfx.drawHLine(2 + lx, yy, 64, false);
+        // #FW-46: Never wipe out left info column with a black box during thunderstorm lightning!
+        if (!tubeFxOn) {
+            const float leftSev = queryEmpSeverity(7, false, boltElMs);
+            if (leftSev > 0.0f) {
+                applyEmpGlitch(gfx, 2 + lx, 1 + ly, 64, 55, boltElMs, nowMs, false, leftSev);
             }
-            applyEmpGlitch(gfx, 2 + lx, 1 + ly, 64, 55, boltElMs, nowMs, tubeFxOn, leftSev);
         }
     }
 
@@ -2458,20 +2491,25 @@ void AppClock::renderGiantMinimal(GfxCanvas& gfx, const SensorSnapshot& snap, co
     if (x < 2) x = 2;
     for (int i = 0; i < 4; ++i) {
         if (i == 2) {
-            const float xc = x + colonW * 0.5f;
-            const float rad = colonOn ? 3.8f : 3.2f;
+            // #FW-46: exact integer-symmetric 6x6 circular dots (rows 2,4,6,6,4,2) for lit & dimmed states
+            const int icx = x + (colonW / 2);
+            const int iyTop = ty + 16;
+            const int iyBot = ty + heroH - 1 - 16;
             const uint8_t lv = colonOn ? GfxCanvas::GRAY_3 : GfxCanvas::GRAY_1;
             if (colonOn || g4) {
-                for (int cy = 0; cy < 2; ++cy) {
-                    const float yc = ty + heroH * (cy == 0 ? 0.31f : 0.69f);
-                    const int ir = static_cast<int>(ceilf(rad + 1.0f));
-                    for (int py = -ir; py <= ir; ++py) {
-                        for (int px = -ir; px <= ir; ++px) {
-                            const float fx = static_cast<float>(static_cast<int>(lroundf(xc)) + px) + 0.5f - xc;
-                            const float fy = static_cast<float>(static_cast<int>(lroundf(yc)) + py) + 0.5f - yc;
-                            if (fx * fx + fy * fy <= rad * rad) {
-                                if (g4) gfx.setPixelGray(static_cast<int>(lroundf(xc)) + px, static_cast<int>(lroundf(yc)) + py, lv);
-                                else    gfx.setPixel(static_cast<int>(lroundf(xc)) + px, static_cast<int>(lroundf(yc)) + py, true);
+                static constexpr uint8_t W6[6] = {2, 4, 6, 6, 4, 2};
+                const int ys[2] = { iyTop, iyBot };
+                for (int ci = 0; ci < 2; ++ci) {
+                    const int dcy = ys[ci];
+                    for (int dy = 0; dy < 6; ++dy) {
+                        const int wRow = W6[dy];
+                        const int rx0 = icx - (wRow / 2);
+                        for (int dx = 0; dx < wRow; ++dx) {
+                            const int px = rx0 + dx;
+                            const int py = dcy - 3 + dy;
+                            if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H) {
+                                if (g4) gfx.setPixelGray(px, py, lv);
+                                else    gfx.setPixel(px, py, true);
                             }
                         }
                     }
@@ -2696,25 +2734,34 @@ void AppClock::renderDualClimate(GfxCanvas& gfx, const SensorSnapshot& snap, con
     const int rx = 107 + shiftX, ry = 4 + shiftY, rw = 143, rh = 25;
     drawTile(rx, ry, rw, rh, 6);
     if (hasMedia) {
-        // L3 circular music/play icon
-        const int icx = rx + 10, icy = ry + 10;
+        // L3 circular music/play icon: r=5 spans [rx+6..rx+16] (11x11 odd-symmetric)
+        const int icx = rx + 11, icy = ry + 10;
         if (g4) {
             gfx.fillCircle(icx, icy, 5, true);
             if (snap.mediaPlaying) {
-                gfx.fillRectGray(icx - 2, icy - 2, 1, 5, GfxCanvas::GRAY_0);
-                gfx.fillRectGray(icx - 1, icy - 1, 1, 3, GfxCanvas::GRAY_0);
-                gfx.setPixelGray(icx, icy, GfxCanvas::GRAY_0);
-            } else {
-                gfx.fillRectGray(icx - 2, icy - 2, 1, 5, GfxCanvas::GRAY_0);
+                // Playing -> show centered pause bars || (matches NetEase / standard player action)
+                gfx.fillRectGray(icx - 1, icy - 2, 1, 5, GfxCanvas::GRAY_0);
                 gfx.fillRectGray(icx + 1, icy - 2, 1, 5, GfxCanvas::GRAY_0);
+            } else {
+                // Paused -> show centered play triangle ▶
+                gfx.fillRectGray(icx - 1, icy - 2, 1, 5, GfxCanvas::GRAY_0);
+                gfx.fillRectGray(icx,     icy - 1, 1, 3, GfxCanvas::GRAY_0);
+                gfx.setPixelGray(icx + 1, icy,           GfxCanvas::GRAY_0);
             }
         } else {
             gfx.fillCircle(icx, icy, 5, true);
-            gfx.fillRect(icx - 1, icy - 2, 2, 4, false);
+            if (snap.mediaPlaying) {
+                gfx.fillRect(icx - 1, icy - 2, 1, 5, false);
+                gfx.fillRect(icx + 1, icy - 2, 1, 5, false);
+            } else {
+                gfx.fillRect(icx - 1, icy - 2, 1, 5, false);
+                gfx.fillRect(icx,     icy - 1, 1, 3, false);
+                gfx.setPixel(icx + 1, icy,           false);
+            }
         }
         drawClockMarqueeMix(gfx, rx + 20, ry + 5, rw - 26, snap.mediaTitle, nowMs, GfxCanvas::GRAY_3);
         const float pf = (snap.mediaDurSec > 0) ? constrain(static_cast<float>(snap.mediaPosSec) / static_cast<float>(snap.mediaDurSec), 0.0f, 1.0f) : 0.35f;
-        const int bx = rx + 8, by = ry + 19, bw = rw - 16;
+        const int bx = rx + 6, by = ry + 19, bw = rw - 12;
         if (g4) {
             gfx.fillRectGray(bx, by, bw, 3, GfxCanvas::GRAY_2);
             const int fw = max(2, static_cast<int>(lroundf(bw * pf)));
@@ -3352,13 +3399,10 @@ void AppClock::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
 }
 void AppClock::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
     gfx.clear(false);
-    // #FW-44: rising-edge PC monitor connect auto-switches Clock -> 3/3 desk dashboard (once per connect!)
+    // #FW-46: PC monitor connect no longer hijacks/overrides user's remembered clock dial!
     if (pcDashGetter_) {
         bool pConn = false; uint8_t dc = 0, dg = 0, dtg = 0, sn = 0; uint8_t cs[32]{}, gs[32]{};
         pcDashGetter_(nowMs, pConn, dc, dg, dtg, cs, gs, sn);
-        if (pConn && !pcWasConnected_ && pcAutoDashFn_) {
-            pcAutoDashFn_();
-        }
         pcWasConnected_ = pConn;
     }
     agingDigitRect_ = { -1, -1, -1, -1 };

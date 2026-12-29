@@ -552,8 +552,8 @@ def _img_to_1bit_rows(img, width, height):
     return bytes(out)
 
 
-def _draw_runs_at(draw, x, y, text, font_spec):
-    """Draw mixed-font runs with a shared baseline; #COMP-11 enforces fontmode='1' & pure CN10 pixel blits."""
+def _draw_runs_at(draw, x, y, text, font_spec, slot_h=None):
+    """Draw mixed-font runs anchored strictly inside [0, slot_h-1] so top strokes are NEVER clipped!"""
     runs = _split_font_runs(text, font_spec)
     if not runs:
         return
@@ -572,14 +572,40 @@ def _draw_runs_at(draw, x, y, text, font_spec):
         except Exception:
             ascent = 9
     baseline_y = int(round(y + ascent))
+    probe_top = 10**9
+    probe_bot = -10**9
+    for run, f in runs:
+        if not run:
+            continue
+        if isinstance(f, _Cn10BitmapFont):
+            top = baseline_y - 9
+            bot = top + 10
+        else:
+            try:
+                bb = draw.textbbox((0, baseline_y), run, font=f, anchor="ls")
+                top, bot = int(bb[1]), int(bb[3])
+            except Exception:
+                top, bot = baseline_y - 9, baseline_y + 1
+        if top < probe_top:
+            probe_top = top
+        if bot > probe_bot:
+            probe_bot = bot
+    if probe_top < 10**8:
+        shift = 0
+        if probe_top < 0:
+            shift = -probe_top
+        if slot_h is not None and (probe_bot + shift) > slot_h:
+            shift = max(-probe_top, slot_h - probe_bot)
+        baseline_y += shift
     cursor = float(x)
     for run, f in runs:
         if not run:
             continue
         if isinstance(f, _Cn10BitmapFont):
             try:
-                # #COMP-12: clamp safe start Y so negative line offsets (-1/-2/-3) never clip top 1-3px of CJK glyphs
                 cn_y = max(0, int(round(baseline_y - 9)))
+                if slot_h is not None:
+                    cn_y = min(cn_y, max(0, int(slot_h) - 10))
                 f.draw_onto(draw._image, cursor, cn_y, run)
             except Exception:
                 pass
@@ -594,12 +620,12 @@ def _draw_runs_at(draw, x, y, text, font_spec):
         cursor += _raw_text_width(run, f)
 
 
-def _draw_centered_line(draw, text, font, y, canvas_w):
+def _draw_centered_line(draw, text, font, y, canvas_w, slot_h=None):
     if not text:
         return
     tw = _measure_px(text, font)
     x = max(0, (int(canvas_w) - tw) // 2)
-    _draw_runs_at(draw, x, y, text, font)
+    _draw_runs_at(draw, x, y, text, font, slot_h=slot_h)
 
 
 def compute_adaptive_scroll_pps(bmp_w, rem_dur=4.0, line_dur=None):
@@ -622,40 +648,25 @@ def text_bitmap(text, trans=""):
     tr_s = re.sub(r"\s+", " ", _sanitize_lyric_text(trans or "").strip())
     show_trans = bool(tr_s and tr_s != text and _has_foreign_script(text) and _has_cjk(tr_s))
     if show_trans:
-        h = 26
-        # Tier 1: try slightly tighter font sizes so mildly long lines fit <=247px without scrolling
-        l1_font, l1_y = FONT_BOLD11, -1
-        for cand_f, cand_y in ((FONT_BOLD11, -1), (FONT, -1), (FONT_SMALL, 0)):
-            if _measure_px(text, cand_f) <= RHINE_LYR_SAFE_W:
-                l1_font, l1_y = cand_f, cand_y
-                break
-        l2_font, l2_y = FONT_SMALL, 12
-        for cand_f, cand_y in ((FONT_SMALL, 12), (FONT_TINY9, 13)):
-            if _measure_px(tr_s, cand_f) <= RHINE_LYR_SAFE_W:
-                l2_font, l2_y = cand_f, cand_y
-                break
-
+        # #COMP-13: FIXED font weight & size across ALL sentences (no per-line shrinking/bold swapping!),
+        # generous 28px height with guaranteed >=1px vertical gap between top lyric and Chinese translation.
+        h = 28
+        l1_font, l1_y = FONT_BOLD11, 1
+        l2_font, l2_y = FONT_SMALL, 16
         w1 = _measure_px(text, l1_font)
         w2 = _measure_px(tr_s, l2_font)
         if w1 <= RHINE_LYR_SAFE_W and w2 <= RHINE_LYR_SAFE_W:
             canvas_w = RHINE_LYR_SAFE_W + 4
             img = Image.new("1", (canvas_w, h), 0)
             draw = ImageDraw.Draw(img)
-            _draw_centered_line(draw, text, l1_font, l1_y, canvas_w)
-            _draw_centered_line(draw, tr_s, l2_font, l2_y, canvas_w)
+            _draw_centered_line(draw, text, l1_font, l1_y, canvas_w, slot_h=14)
+            _draw_centered_line(draw, tr_s, l2_font, l2_y, canvas_w, slot_h=h)
         else:
-            # Tier 2: render full width up to LYR_BI_MAX_W (640px, zero hard chopping!)
-            if w1 > RHINE_LYR_SAFE_W:
-                l1_font, l1_y = FONT_BOLD11, -1
-                w1 = _measure_px(text, l1_font)
-            if w2 > RHINE_LYR_SAFE_W:
-                l2_font, l2_y = FONT_SMALL, 12
-                w2 = _measure_px(tr_s, l2_font)
             canvas_w = max(8, min(LYR_BI_MAX_W, max(w1, w2) + 4))
             img = Image.new("1", (canvas_w, h), 0)
             draw = ImageDraw.Draw(img)
-            _draw_runs_at(draw, 1, l1_y, text, l1_font)
-            _draw_runs_at(draw, 1, l2_y, tr_s, l2_font)
+            _draw_runs_at(draw, 1, l1_y, text, l1_font, slot_h=14)
+            _draw_runs_at(draw, 1, l2_y, tr_s, l2_font, slot_h=h)
 
         bbox = img.getbbox()
         if not bbox:
@@ -668,11 +679,11 @@ def text_bitmap(text, trans=""):
 
     lines = wrap_text_pixels(text, FONT, max_w=RHINE_LYR_SAFE_W - 4, max_lines=2)
     if len(lines) <= 1:
-        raw_w = _measure_px(text, FONT)
+        raw_w = _measure_px(lines[0], FONT)
         cw = max(8, min(LYR_W, raw_w + 6))
         img = Image.new("1", (cw, LYR_H), 0)
         draw = ImageDraw.Draw(img)
-        _draw_runs_at(draw, 1, 1, lines[0], FONT)
+        _draw_runs_at(draw, 1, 2, lines[0], FONT, slot_h=LYR_H)
         bbox = img.getbbox()
         width = (bbox[2] + 2) if bbox else 8
         width = max(8, min(LYR_W, width))
@@ -681,8 +692,8 @@ def text_bitmap(text, trans=""):
     h = 26
     img = Image.new("1", (RHINE_LYR_SAFE_W, h), 0)
     draw = ImageDraw.Draw(img)
-    _draw_centered_line(draw, lines[0], FONT, -1, RHINE_LYR_SAFE_W)
-    _draw_centered_line(draw, lines[1], FONT, 12, RHINE_LYR_SAFE_W)
+    _draw_centered_line(draw, lines[0], FONT, 0, RHINE_LYR_SAFE_W, slot_h=12)
+    _draw_centered_line(draw, lines[1], FONT, 13, RHINE_LYR_SAFE_W, slot_h=h)
     bbox = img.getbbox()
     if not bbox:
         return 8, LYR_H, bytes(LYR_H)
@@ -713,12 +724,12 @@ def render_vinyl_slots(prev_text, cur_text, next_text, cur_trans=""):
         s = re.sub(r"\s+", " ", (txt or "").strip())
         if not s:
             return 0, b""
-        # FW-COMP-07: strictly 9px regular, slot <=10px, overlong -> ellipsis via _truncate_px
+        # #COMP-13: strictly >=0 Y clamp inside 11px slot so prev/next never clip top!
         s = _truncate_px(s, FONT_TINY9, w - 4)
-        h = 10
+        h = 11
         img = Image.new("1", (w, h), 0)
         draw = ImageDraw.Draw(img)
-        _draw_centered_line(draw, s, FONT_TINY9, -2, w)
+        _draw_centered_line(draw, s, FONT_TINY9, 0, w, slot_h=h)
         return h, _img_to_1bit_rows(img, w, h)
 
     prev_h, prev_raw = _small_slot(prev_text)
@@ -728,67 +739,56 @@ def render_vinyl_slots(prev_text, cur_text, next_text, cur_trans=""):
     tr_s = re.sub(r"\s+", " ", (cur_trans or "").strip())
     show_trans = bool(tr_s and tr_s != cur_s and _has_foreign_script(cur_s) and _has_cjk(tr_s))
 
+    # #COMP-13: FIXED uniform font weight across ALL vinyl active lines (never swap bold/regular or 16/14/11!)
     if not cur_s:
         cur_h, cur_raw = 0, b""
     elif show_trans:
-        # #COMP-10: smart 2-line wrapped Chinese translation (NO "..." truncation!) inside <=40px slot
         tr_lines = wrap_text_pixels(tr_s, FONT_TINY9, max_w=w - 4, max_lines=2)
-        tr_count = len(tr_lines)
-        if _measure_px(cur_s, FONT_BOLD14) <= (w - 4):
-            cur_h = 24 if tr_count <= 1 else 34
+        orig_lines = wrap_text_pixels(cur_s, FONT_BOLD11, max_w=w - 4, max_lines=2)
+        n_o = len(orig_lines)
+        n_t = len(tr_lines)
+        if n_o <= 1 and n_t <= 1:
+            cur_h = 25
             img = Image.new("1", (w, cur_h), 0)
             draw = ImageDraw.Draw(img)
-            _draw_centered_line(draw, cur_s, FONT_BOLD14, -4, w)
-            _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 12, w)
-            if tr_count >= 2:
-                _draw_centered_line(draw, tr_lines[1], FONT_TINY9, 22, w)
+            _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, 1, w, slot_h=12)
+            _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 14, w, slot_h=cur_h)
+        elif n_o >= 2 and n_t <= 1:
+            cur_h = 35
+            img = Image.new("1", (w, cur_h), 0)
+            draw = ImageDraw.Draw(img)
+            _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, 0, w, slot_h=11)
+            _draw_centered_line(draw, orig_lines[1], FONT_BOLD11, 11, w, slot_h=23)
+            _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 24, w, slot_h=cur_h)
+        elif n_o <= 1 and n_t >= 2:
+            cur_h = 35
+            img = Image.new("1", (w, cur_h), 0)
+            draw = ImageDraw.Draw(img)
+            _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, 0, w, slot_h=12)
+            _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 13, w, slot_h=24)
+            _draw_centered_line(draw, tr_lines[1], FONT_TINY9, 24, w, slot_h=cur_h)
         else:
-            orig_lines = wrap_text_pixels(cur_s, FONT_BOLD11, max_w=w - 4, max_lines=2)
-            if len(orig_lines) >= 2:
-                # #COMP-12: clamp cur_h <= 36 (firmware silently drops ch > 36 packets!)
-                if tr_count <= 1:
-                    cur_h = 31
-                    img = Image.new("1", (w, cur_h), 0)
-                    draw = ImageDraw.Draw(img)
-                    _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, -2, w)
-                    _draw_centered_line(draw, orig_lines[1], FONT_BOLD11, 8, w)
-                    _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 19, w)
-                else:
-                    cur_h = 36
-                    img = Image.new("1", (w, cur_h), 0)
-                    draw = ImageDraw.Draw(img)
-                    _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, -1, w)
-                    _draw_centered_line(draw, orig_lines[1], FONT_BOLD11, 8, w)
-                    _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 17, w)
-                    _draw_centered_line(draw, tr_lines[1], FONT_TINY9, 26, w)
-            else:
-                cur_h = 24 if tr_count <= 1 else 34
-                img = Image.new("1", (w, cur_h), 0)
-                draw = ImageDraw.Draw(img)
-                _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, -1, w)
-                _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 11, w)
-                if tr_count >= 2:
-                    _draw_centered_line(draw, tr_lines[1], FONT_TINY9, 21, w)
+            cur_h = 36
+            img = Image.new("1", (w, cur_h), 0)
+            draw = ImageDraw.Draw(img)
+            _draw_centered_line(draw, orig_lines[0], FONT_BOLD11, 0, w, slot_h=10)
+            _draw_centered_line(draw, orig_lines[1], FONT_BOLD11, 9, w, slot_h=19)
+            _draw_centered_line(draw, tr_lines[0], FONT_TINY9, 19, w, slot_h=28)
+            _draw_centered_line(draw, tr_lines[1], FONT_TINY9, 27, w, slot_h=cur_h)
         cur_raw = _img_to_1bit_rows(img, w, cur_h)
     else:
-        if _measure_px(cur_s, FONT_SEMI16) <= (w - 4):
-            cur_h = 17
+        c_lines = wrap_text_pixels(cur_s, FONT_BOLD12, max_w=w - 4, max_lines=2)
+        if len(c_lines) <= 1:
+            cur_h = 15
             img = Image.new("1", (w, cur_h), 0)
             draw = ImageDraw.Draw(img)
-            _draw_centered_line(draw, cur_s, FONT_SEMI16, -4, w)
+            _draw_centered_line(draw, c_lines[0], FONT_BOLD12, 1, w, slot_h=cur_h)
         else:
-            c_lines = wrap_text_pixels(cur_s, FONT_BOLD12, max_w=w - 4, max_lines=2)
-            if len(c_lines) >= 2:
-                cur_h = 24
-                img = Image.new("1", (w, cur_h), 0)
-                draw = ImageDraw.Draw(img)
-                _draw_centered_line(draw, c_lines[0], FONT_BOLD12, -3, w)
-                _draw_centered_line(draw, c_lines[1], FONT_BOLD12, 9, w)
-            else:
-                cur_h = 15
-                img = Image.new("1", (w, cur_h), 0)
-                draw = ImageDraw.Draw(img)
-                _draw_centered_line(draw, c_lines[0], FONT_BOLD12, -1, w)
+            cur_h = 26
+            img = Image.new("1", (w, cur_h), 0)
+            draw = ImageDraw.Draw(img)
+            _draw_centered_line(draw, c_lines[0], FONT_BOLD12, 0, w, slot_h=12)
+            _draw_centered_line(draw, c_lines[1], FONT_BOLD12, 13, w, slot_h=cur_h)
         cur_raw = _img_to_1bit_rows(img, w, cur_h)
 
     # Global hard cap: prev + cur + next must fit inside 44px. 3-line active lyrics
@@ -1785,7 +1785,6 @@ class Feeder:
                         self.pos_base = self.position()
                         self.wall_base = now
                         self.playing = (val == 1)
-                        self.last_line = None
                         self._save_current_track(self.pos_base, now)
                         self.send_media_meta(clear=False, force=True)
                     print("[elog] state -> %s (active=%d)" % ("playing" if val == 1 else "paused", int(active_is_cloudmusic)), flush=True)
@@ -2143,7 +2142,12 @@ class Feeder:
                         if end_s > 1.0:
                             self.cur_dur_s = end_s
                         if has_timeline:
-                            self.pos_base = raw_pos + (lag if playing_now else 0.0)
+                            if play_flipped and not playing_now:
+                                self.pos_base = max(self.position(), raw_pos)
+                            elif play_flipped and playing_now:
+                                self.pos_base = max(self.pos_base, raw_pos + lag)
+                            else:
+                                self.pos_base = raw_pos + (lag if playing_now else 0.0)
                             self.wall_base = now
                             self.playing = playing_now
                         elif play_flipped and not elog_mutated:

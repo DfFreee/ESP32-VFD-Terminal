@@ -180,6 +180,7 @@ private:
     bool     wakeSnapGray_ = false;
     // #FW-42: independent EMP pulse state (zero heap, decays *= 0.94 per ~16ms frame)
     float    empEnergy_ = 0.0f;
+    bool     empAllowDrop_ = true;
     uint32_t empLastTickMs_ = 0;
     uint32_t empFrameTick_ = 0;
     int8_t   empDropTube_ = -1;

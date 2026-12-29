@@ -10,24 +10,25 @@
 >
 > Because this is a personal hobby project driven by curiosity, it may not be perfect and updates/maintenance may not always be timely. Feedback, forks, and discussions are very welcome!
 
-> A 505nm cyan-green Vacuum Fluorescent Display (VFD) desktop terminal powered by ESP32-S3: a crisp desk clock and weather station when standalone, a real-time bilingual lyrics & 32-band audio spectrum display when playing music, a live PC performance & network speed monitor while gaming or coding, and a desktop notification screen with buzzer alerts — automatically turning off when you leave your desk and waking up the moment you return.
+> A 505nm cyan-green Vacuum Fluorescent Display (VFD) desktop terminal powered by ESP32-S3: a crisp desk clock and weather station standalone, a real-time dot-matrix bilingual lyrics & 32-band audio spectrum display when playing music, a live PC performance & network speed monitor while gaming or coding, and a desktop notification screen with buzzer alerts — automatically turning off when you leave your desk and waking instantly when you return.
 
 Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-S3 firmware, Windows companion services, and the desktop control app — is open source and ready to build or flash out of the box.
 
 ---
 
-## Live Hardware Previews
+## Live Hardware Render Previews
 
-### High-Contrast Industrial Theme Overview
+### High-Contrast Industrial Theme (75Hz 4-Level Grayscale)
 ![Industrial UI Preview](docs/images/industrial_ui_preview.png)
 
-### Real-Time Bilingual Lyrics + Full-Width 32-Band Audio Spectrum
+### Clean Modern Theme (75Hz 4-Level Grayscale)
+![Modern UI Preview](docs/images/modern_ui_preview.png)
+
+### Bilingual Dot-Matrix Lyrics + Full-Width 32-Band Audio Spectrum
 ![Lyrics & Spectrum Preview](docs/images/lyrics_spectrum_preview.png)
 
-### Smooth Page Indicator Animations & Clean Modern Theme
-| Smooth Page Indicator | Modern Theme Overview |
-| :---: | :---: |
-| ![Page Indicator Animation](docs/images/page_indicator_anim.png) | ![Modern UI Preview](docs/images/modern_ui_preview.png) |
+### Three-Tier Open Plugin Ecosystem (4-Gray Canvas Streaming + 4MB Offline Slot)
+![Plugin Ecosystem Preview](docs/images/plugin_ecosystem_preview.png)
 
 ### Dual-Layer Acrylic Panels + 15° 3D-Printed Cradle Stand
 ![Enclosure Blueprint](enclosure/enclosure_preview_sheet.png)
@@ -37,28 +38,29 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 ## What Can It Do?
 
 ### 1. Standalone Features (Works Without a PC)
-- **75Hz Native 4-Level Hardware Grayscale**: Uses dual-page GRAM alternation and 2-bit modulation on the GP1247AI for flicker-free four-level shading (`L0`–`L3`), giving crisp visual depth to typography, charts, stipple patterns, and retro VFD tube ignition / sleep-fade transitions.
-- **Dual-Theme Watch Faces**: Syncs automatically over Wi-Fi, backed by an onboard precision RTC (`RX8025T`) with a `CR1220` coin cell so time is never lost when unplugged. Includes an animated weather clock, a **geostationary real-time Earth horizon face** (locked to your timezone meridian with optional live cloud sync from 5 public weather satellites and offline cloud fallback), and a compact music/PC telemetry dashboard.
-- **Live Weather & 6-Day Forecast**: Search and switch cities directly from the desktop app or web interface, showing live temperature, weather conditions, and a 6-day high/low temperature curve.
-- **Indoor Climate & Auto-Brightness**: Onboard temperature/humidity sensor (`AHT20`) and photoresistor (`GL5528`) display room climate and automatically dim the VFD at night.
-- **Presence Detection Auto Sleep/Wake**: Onboard 24GHz mmWave radar (`HLK-LD2410D`) reliably detects even stationary presence while you type, turning off the VFD when you step away to preserve phosphor lifespan and waking instantly when you sit back down.
-- **Pomodoro Focus Timer**: Configure focus duration and rounds directly with the jog wheel, with gentle buzzer melodies when a session completes.
-- **Daily Briefing & Custom Info Cards**: Combines weather, media controls, 6-day forecast, room climate, 4 customizable info cards (Bilibili followers, GitHub stats, countdowns, PC metrics, or custom JSON endpoints), and a to-do list.
-- **Extras**: Hardware diagnostics page, 3D wireframe demo, 8-bit music box, wide mini-game, and monochrome `.vfdv` video playback.
+- **75Hz Native 4-Level Hardware Grayscale**: Uses dual-page GRAM alternation and 2-bit modulation on the GP1247AI for flicker-free four-level shading (`L0`–`L3`), giving crisp visual depth to typography, charts, retro VFD tube ignition, ballast flicker, single-digit lightning strikes, and smooth sleep-fade transitions.
+- **Dual-Theme Watch Faces (Power-Loss Memory)**: Syncs over Wi-Fi, backed by an onboard precision RTC (`RX8025T`) with a `CR1220` coin cell:
+  - **Clean Modern (4 faces)**: Animated Weather Clock / Minimal 60s Ring Clock / Modern Desk Dashboard / Live Satellite Earth.
+  - **High-Contrast Industrial (3 faces)**: Flip Clock / Live Satellite Earth / Industrial Desk Dashboard.
+  - The **geostationary real-time Earth horizon face** locks to your timezone meridian with optional live cloud sync from 5 public weather satellites and offline cloud fallback.
+- **Live Weather & 6-Day Forecast**: Search cities from Studio or the web interface; saving automatically triggers an immediate refresh with 6-day high/low temperature curves.
+- **Indoor Climate & Auto-Brightness**: Onboard `AHT20` temperature/humidity sensor and `GL5528` photoresistor dim the VFD smoothly at night.
+- **Presence Detection Auto Sleep/Wake**: Onboard 24GHz mmWave radar (`HLK-LD2410D`) detects stationary presence while typing, sleeps automatically when you step away, and wakes immediately on return.
+- **9-Channel Buzzer Event Mask**: Toggle 9 individual buzzer events (wheel click, ignition SFX, thunder, page transition, Pomodoro, sit reminder, notifications, lab game, etc.) with one-click presets.
+- **Extras**: Pomodoro focus timer, daily briefing board with 4 custom info cards & to-do list, hardware diagnostics, 3D wireframe demo, 8-bit music box, wide mini-game, and `.vfdv` monochrome video playback.
 
 ### 2. Connected Windows PC Features
-- **Bilingual Lyrics + Live 32-Band Audio Spectrum**: Automatically captures currently playing media on Windows with real-time 32-band audio spectrum and CJK/Latin/Korean/Japanese mixed lyrics. Long lines automatically calculate scroll speed from the LRC line duration so you always finish reading before the line ends.
-- **PC Telemetry Monitor**: Displays CPU, GPU, and RAM utilization, real hardware temperatures, fan RPM, history sparklines, and live upload/download network speed charts.
+- **Dot-Matrix Bilingual Lyrics + Full-Width 32-Band Spectrum**: Crisp 10×10 pixel-font rendering prevents glyph ink bleed and clipping across CJK/Latin/Korean/Japanese lyrics. Long lines adapt scroll speed from LRC line duration, and the vinyl view features independent smooth 360° reel rotation.
+- **PC Telemetry Monitor**: Displays CPU, GPU, and RAM utilization, real hardware temperatures, fan RPM, history sparklines, and dual upload/download network speed charts.
 - **Desktop Notification Forwarding**: Mirrors selected Windows toast notifications or script alerts directly onto the VFD with customizable alert tones.
 
-### 3. Desktop Control App: GP1247AI Studio
-- **Portable Native Windows App**: Built with React + TypeScript + Tauri (Rust), minimizes to the system tray to keep background services running cleanly.
-- **Dual-Mode USB / Wi-Fi Connection**: Plug in USB for zero-prompt 60FPS live screen mirroring and mouse remote control, or connect over Wi-Fi with built-in automatic LAN device discovery.
-- **All-in-One Control**: Drag-and-drop menu ordering, theme switching (Industrial / Modern), city weather search, custom card & to-do management, background companion toggles, sensor/radar tuning, JSON config backup/restore, local MP4-to-`.vfdv` video conversion, and **one-click USB firmware flashing** (preserving your Wi-Fi & personal settings by default).
+### 3. Desktop Control App: GP1247AI Studio (`v1.2.1`)
+- **Dual-Mode USB / Wi-Fi Connection**: Plug in USB for zero-prompt **60FPS 4-level grayscale live screen mirroring** and mouse remote control, or connect over Wi-Fi with built-in automatic LAN device discovery.
+- **All-in-One Control**: Drag-and-drop menu ordering, theme & grayscale/1-bit hot switching, city weather search, custom card & to-do management, 9-channel buzzer switches, companion service toggles, sensor/radar tuning, JSON backup/restore, local MP4-to-`.vfdv` conversion, and **one-click USB firmware flashing** (preserving Wi-Fi & personal settings by default).
 - **Three-Tier Open Plugin Ecosystem**:
-  1. **Studio Local Card Plugins (`studio/plugins/cards/`)**: Add custom cards with declarative HTTP JSON configs or local scripts without recompiling firmware (3 demo plugins included).
-  2. **Native 4-Level Canvas Streaming & Input Events (`/v1` Open API)**: Stream `253×63` 4-level grayscale frames directly from Python, Node.js, or any language over `http://127.0.0.1:41740/v1` while polling wheel/side-key input events (includes zero-dependency Python demo `studio/examples/vfd_snake_gray4.py`). See [studio/OPEN_API.md](studio/OPEN_API.md).
-  3. **4MB Offline Standalone Plugin Slot (`ota_1` + `firmware_plugins/`)**: Upload and run large standalone ESP32-S3 firmware plugins over USB or Wi-Fi with triple brick-prevention safeguards (strict header verification, first-line boot-partition reset back to `app0` inside the plugin, and 1-second 8KB USB rescue in Studio). Long-press the side key or power-cycle anytime to return home (includes 4-level grayscale Game of Life example in `firmware_plugins/life_gray4/`).
+  1. **Studio Local Card Plugins (`studio/plugins/cards/`)**: Declarative HTTP JSON configs or single-file scripts without recompiling firmware (3 demos included).
+  2. **Native 4-Level Canvas Streaming & Input Events (`/v1` Open API)**: Stream `253×63` 4-level grayscale frames over `http://127.0.0.1:41740/v1` while polling wheel/side-key events (includes zero-dependency Python Snake demo `studio/examples/vfd_snake_gray4.py`). See [studio/OPEN_API.md](studio/OPEN_API.md).
+  3. **4MB Offline Standalone Plugin Slot (`ota_1` + `firmware_plugins/`)**: Upload and run standalone ESP32-S3 firmware plugins over USB or Wi-Fi with triple brick-prevention safeguards (image header check, first-line boot-partition reset back to `app0`, and 1-second 8KB USB rescue in Studio). Long-press the side key or power-cycle to return home (includes 4-gray Game of Life in `firmware_plugins/life_gray4/`).
 
 ---
 
@@ -74,7 +76,22 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 | Light & Controls | **GL5528 + WS-001 3-way wheel + side key + MLT-7525** | Auto-brightness, one-handed navigation, passive buzzer |
 
 > Full EasyEDA Pro project, BOM, interactive BOM guide, datasheets, and soldering tips are in [hardware/README.md](hardware/README.md).
-> **Important Soldering & Safety Notes**: Always **hand-solder buzzer `BZ1` (`MLT-7525`) last** — never put it on a hotplate/reflow oven or the heat will damage it. The VFD boost rail operates around `50V–75V DC`; avoid touching exposed high-voltage pins while powered.
+> **Soldering & Safety**: Always **hand-solder buzzer `BZ1` (`MLT-7525`) last** — never put it on a hotplate/reflow oven. The VFD boost rail runs at `50V–75V DC`; handle powered boards with care.
+
+---
+
+## Future Hardware Roadmap
+
+Planned revisions build directly on PCB1 V2.2 to address two practical desktop power scenarios:
+
+1. **12V DC Barrel Jack Input + Simultaneous USB Serial / Flashing**
+   - Add a dedicated 12V DC barrel jack using dual-path anti-backfeed OR-ing power: 12V DC takes priority via a Schottky or ideal diode onto the main bus, while USB-C `VBUS` passes through a back-to-back P-MOS load switch that automatically disconnects USB power when 12V DC is plugged in;
+   - This prevents 12V backfeeding into your PC motherboard while keeping `D+/D-/GND` active, enabling **full 12V display power alongside USB 60FPS mirroring, serial logging, and firmware flashing**;
+   - Upgrade the HV/filament hardware interlock from a single PD-ready pin to a main-bus `>= 10.5V` UVLO threshold — PC 5V USB alone still locks out high voltage safely, while either 12V DC or 12V PD unlocks the display automatically.
+2. **Power-Loss Protection (Safe VFD Shutdown Sequence)**
+   - Add a pre-diode voltage-drop detector (threshold `~9.5–10V`) paired with logic-rail holdup capacitance (`30–80ms` reserve);
+   - On sudden cable removal, hardware + interrupt trigger the standard safe VFD shutdown sequence: **blank/stop scan → disable LM3478 boost & actively bleed 75V anode / 50V grid capacitors within tens of milliseconds → cut filament power last**;
+   - Eliminates residual bright flashing lines when abruptly unplugged and extends cathode lifespan.
 
 ---
 
@@ -87,7 +104,10 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 ├── firmware_plugins/   # Standalone ota_1 4MB plugin examples incl. 4-gray Game of Life (MIT)
 ├── companion/          # Windows background companion scripts & helpers (MIT)
 ├── studio/             # GP1247AI Studio desktop app, card plugins & Open API docs (MIT)
-├── docs/               # Preview images & developer guide
+├── docs/               # Guides & preview renders
+│   ├── BUILD_GUIDE.md
+│   ├── DEVELOPER_GUIDE.md
+│   └── images/
 ├── NOTICE              # Third-party Earth texture, satellite cloud & font attribution
 ├── LICENSE             # Software license (MIT)
 ├── README.md           # Chinese README
@@ -98,28 +118,25 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 
 ## Quick Start
 
-### 1. Build & Solder Hardware
-1. Open [hardware/eda/ProPrj_GP1247AI_VFD_V2.2.epro2](hardware/eda/ProPrj_GP1247AI_VFD_V2.2.epro2) in EasyEDA Pro to export Gerbers, and source parts from [BOM_GP1247AI_PCB1_V2.2.xlsx](hardware/bom/BOM_GP1247AI_PCB1_V2.2.xlsx).
-2. Download `Interactive_BOM_PCB1_V2.2.zip` from **Releases**, extract it, and open the HTML file in any browser to highlight component pads interactively while soldering.
-3. Verify power rails (3.3V, filament supply, and HV boost) before soldering the GP1247AI glass.
-
-### 2. Flash Firmware
-1. Download `VFD_Terminal_V4.0_GP1247AI_N16R8_full.bin` and `VFD_Flasher.exe` (or use the built-in flasher inside **GP1247AI Studio**) from **Releases**.
-2. Connect the board over USB, pick the serial port, and flash.
-
-### 3. Launch GP1247AI Studio
-1. Download and extract `GP1247AI_Studio_Portable_v1.2.0.zip` from **Releases**.
-2. Double-click **`GP1247AI_Studio.exe`**.
-3. Connect directly over USB for instant 60FPS live mirroring, configure Wi-Fi & weather city, and toggle lyrics / PC monitoring services.
-4. To try an offline standalone plugin, flash `GP1247AI_Plugin_GameOfLife_4Gray.bin` (also bundled under `plugins/ota_apps/`) to the `ota_1` slot from the **Flash & Video** view, then launch it from the device menu (`Modules -> Launch Plugin Slot`).
+1. **Build & Solder**: Open [ProPrj_GP1247AI_VFD_V2.2.epro2](hardware/eda/ProPrj_GP1247AI_VFD_V2.2.epro2) to export Gerbers, source parts from [BOM_GP1247AI_PCB1_V2.2.xlsx](hardware/bom/BOM_GP1247AI_PCB1_V2.2.xlsx), and use `Interactive_BOM_PCB1_V2.2.zip` from **Releases** while soldering. Verify all power rails before soldering the GP1247AI glass.
+2. **Flash & Launch Studio**: Download **`GP1247AI_Studio_Portable_v1.2.1.zip`** from **Releases**, extract it, and double-click **`GP1247AI_Studio.exe`**.
+   - The portable package already bundles `VFD_Terminal_V4.0_GP1247AI_N16R8_full.bin` and `esptool.exe` under `resources/flasher/`. Standalone `VFD_Flasher.exe` is also available in Releases.
+   - Choose full write for blank chips; future upgrades preserve Wi-Fi, weather, cards, and 9-channel buzzer settings by default.
+3. **Upload Extended CJK Font (Recommended)**: Download **`cn10_gb2312.bin`** (25,000+ pixel glyphs) from **Releases** and upload it from **Flash & Video** in Studio.
+4. **Try the Standalone Plugin**: `GP1247AI_Plugin_GameOfLife_4Gray.bin` is bundled under `plugins/ota_apps/`. Flash it to `ota_1` from **Flash & Video**, then launch it on the device via **`MODULES -> PLUGIN: <name>`**. Long-press the side key or power-cycle to return to the main firmware.
 
 ---
 
 ## Building from Source
 
-- **Firmware** (PlatformIO):
+- **Main Firmware** (PlatformIO):
   ```bash
   cd firmware
+  pio run
+  ```
+- **Standalone Plugin Example** (see [firmware_plugins/life_gray4/README.md](firmware_plugins/life_gray4/README.md)):
+  ```bash
+  cd firmware_plugins/life_gray4
   pio run
   ```
 - **Desktop Studio** (Node.js 20+ & Rust):
@@ -130,6 +147,7 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
   cd src-tauri
   cargo build --release
   ```
+- **Companion Scripts**: See [companion/README.md](companion/README.md).
 
 ---
 
@@ -143,7 +161,5 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 
 ## Licenses
 
-This repository uses a **dual software / hardware license**:
-
 - **Software (`firmware/`, `firmware_plugins/`, `companion/`, `studio/`)**: **[MIT License](LICENSE)** (Copyright © 2026 DfFreee).
-- **Hardware & Enclosure (`hardware/`, `enclosure/`)**: **[CC-BY-NC-SA 4.0 (Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International)](hardware/LICENSE)**. Free for personal learning, DIY builds, and non-commercial remixes with attribution; commercial sales without permission are prohibited.
+- **Hardware & Enclosure (`hardware/`, `enclosure/`)**: **[CC-BY-NC-SA 4.0](hardware/LICENSE)**. Free for personal learning, DIY builds, and non-commercial remixes with attribution; commercial sales without permission are prohibited.

@@ -140,6 +140,8 @@ private:
     bool     vinylSlideActive_ = false;
     uint32_t vinylSlideStartMs_ = 0;
     float    vinylAngle_ = 0.0f;
+    float    reelAngle_ = 0.0f;       // #FW-46: independent 0..2pi loop (no 162/198 deg snap!)
+    float    deckReelAngle_ = 0.0f;   // #FW-46: independent 0..2pi loop for 3/3 acoustic deck
     float    tonearmLerp_ = 0.0f;
 
     // V3.8.19 80s Vintage Car-Deck Hi-Fi meter & cassette animation state

@@ -123,7 +123,20 @@ inline const char* appIdName(AppId id, uint8_t lang = 0, uint8_t uiTheme = 0) {
 // v24 (FW-35): true 4-level BAM hardware grayscale (grayMode).
 // v25 (FW-43): appended neon tube FX preferences tail (bootSfxEn/ballastAgingEn/ballastAgingFreq); v24 prefix stays byte-identical.
 // v26 (FW-44): appended wakeAnimMode (0=soft spark 320ms default, 1=crisp neon ignition 680ms); v25 prefix stays byte-identical.
-constexpr uint16_t SETTINGS_SCHEMA_VERSION = 26;
+constexpr uint16_t SETTINGS_SCHEMA_VERSION = 27;
+
+// Buzzer 9-channel trigger mask (NVS v27, default 0x01FF = all enabled)
+constexpr uint16_t BZM_WHEEL_CLICK = (1u << 0);
+constexpr uint16_t BZM_BOOT_CHORD  = (1u << 1);
+constexpr uint16_t BZM_TUBE_ARC    = (1u << 2);
+constexpr uint16_t BZM_THUNDER     = (1u << 3);
+constexpr uint16_t BZM_UI_TRANS    = (1u << 4);
+constexpr uint16_t BZM_POMODORO    = (1u << 5);
+constexpr uint16_t BZM_REMINDER    = (1u << 6);
+constexpr uint16_t BZM_NOTIFY      = (1u << 7);
+constexpr uint16_t BZM_LAB_GAME    = (1u << 8);
+constexpr uint16_t BZM_ALL         = 0x01FFu;
+constexpr uint16_t BZM_IMPORTANT   = (BZM_POMODORO | BZM_REMINDER | BZM_NOTIFY);
 
 static inline bool isValidBiliUidStr(const char* s) {
     if (!s) return false;
@@ -284,6 +297,24 @@ struct DeviceSettings {
 
     // V4.0 FW-44 (Schema v26) — wake animation style (0=柔光快醒 320ms default, 1=老式荧光管启辉 680ms)
     uint8_t  wakeAnimMode       = 0;               // 0=soft wake (default), 1=crisp neon ignition
+
+    // V4.0 FW-46 (Schema v27) — 9-channel buzzer trigger mask (1-byte aligned, zero struct padding!)
+    uint8_t  buzzerMaskLo       = 0xFFu;
+    uint8_t  buzzerMaskHi       = 0x01u;
+
+    uint16_t buzzerMask() const {
+        return static_cast<uint16_t>((static_cast<uint16_t>(buzzerMaskHi) << 8) | buzzerMaskLo) & BZM_ALL;
+    }
+    void setBuzzerMask(uint16_t m) {
+        m &= BZM_ALL;
+        buzzerMaskLo = static_cast<uint8_t>(m & 0xFFu);
+        buzzerMaskHi = static_cast<uint8_t>((m >> 8) & 0x01u);
+        buzzer_click = (m & BZM_WHEEL_CLICK) != 0;
+        bootSfxEn    = (m & BZM_TUBE_ARC) != 0;
+    }
+    bool buzzerEnabled(uint16_t bit) const {
+        return (buzzerMask() & bit) != 0;
+    }
 
     static bool isValidSummaryOrder(const uint8_t ord[4]) {
         uint8_t bits = 0;
@@ -482,6 +513,9 @@ struct DeviceSettings {
         ballastAgingFreq = 1;
         // FW-44 v26 tail default
         wakeAnimMode = 0;
+        // FW-46 v27 tail default (all 9 buzzer channels ON)
+        buzzerMaskLo = 0xFFu;
+        buzzerMaskHi = 0x01u;
     }
 };
 

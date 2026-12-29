@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TTF_CANDIDATES = [
-    r"fonts/fusion-pixel-10px-monospaced-zh_hans.ms.bitmap.ttf",
+    r"fusion-pixel-10px-monospaced-zh_hans.ms.bitmap.ttf",
     os.path.join(ROOT, "tools", "fusion-pixel-10px-monospaced-zh_hans.ms.bitmap.ttf"),
 ]
 TAHOMA_CANDIDATES = [

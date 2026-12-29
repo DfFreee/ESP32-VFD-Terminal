@@ -181,18 +181,20 @@ public:
     void render(GfxCanvas& gfx, const SensorSnapshot& snap,
                 const DeviceSettings& cfg, uint32_t nowMs) override {
         gfx.clear();
-        // 有效可视区域为 253 x 63（1-bit 单色：true=点亮荧光像素，false=熄灭）
+        // 有效可视区域为 253 x 63（支持 4 级硬件灰度：setPixelGray(x, y, GfxCanvas::GRAY_0..GRAY_3)）
         gfx.drawRect(0, 0, 253, 63, true);
+        gfx.setPixelGray(6, 6, GfxCanvas::GRAY_2); // L2 67% 柔亮
         gfx.drawText(10, 24, "HELLO VFD!", true);
     }
 };
 ```
 
-**新增页面只需 4 步**：
-1. 在 `firmware/include/app_config.h` 的 `AppId` 枚举里加上你的页面 ID；
-2. 照上面模板在 `firmware/src/apps/` 新建 `.h/.cpp`，利用 `GfxCanvas` 绘制你的界面（`snap` 里自带现成的温湿度、光照、雷达距离、时间和网络状态）；
-3. 在 `firmware/src/main.cpp` 中实例化并注册你的页面；
-4. 运行 `cd firmware && pio run` 编译，插上 USB 用 `pio run -t upload` 或 Studio 的 USB 刷机页刷进去即可！
+**新增页面完整步骤清单（5 步）**：
+1. 在 `firmware/include/app_config.h` 的 `AppId` 枚举里加上你的页面 ID（以及默认页面顺序）；
+2. 照上面模板在 `firmware/src/apps/` 新建 `.h/.cpp`，利用 `GfxCanvas`（`setPixelGray` / `GRAY_0..GRAY_3`）绘制界面；
+3. 在 `firmware/src/main.cpp` 中实例化、注册该页面，并按需在 `web_portal.cpp` 的 `/api/control` / 页面标题表中映射名称；
+4. 若需要在桌面端拖拽排序，在 `studio/src/constants/` 与 `studio/src/views/LayoutView.tsx` 中补齐对应 ID 与中文名称；
+5. 运行 `cd firmware && pio run` 编译（产物位于系统临时目录 `%TEMP%` 下，详见 [firmware/README.md](../firmware/README.md)），再用 Studio「刷机与视频」或 `esptool` 刷入测试。
 
 > **性能小贴士**：`render()` 每秒最多会被调用 60 次，请尽量使用纯整数运算和固定栈缓冲区，避免在渲染循环里频繁 `new / String` 拼接，以免产生堆碎片导致掉帧。
 
@@ -203,7 +205,7 @@ public:
 如果你不用 Windows，想自己写脚本把电脑数据或画面推给 VFD，记住这几个通信通道就行：
 
 - **电脑性能监控（UDP 端口 `4210`）**：将 CPU / GPU / 内存 / 温度 / 风扇 / 网速按固定帧打包发送到 `<设备IP>:4210`，协议定义可对照 `companion/services/pc_monitor_sender.py` 与 `firmware/src/apps/app_pcmon.cpp`。
-- **音乐频谱与双语歌词（UDP 端口 `4214`）**：32 段频谱和 1-bit 歌词位图直接发到 `<设备IP>:4214`，参考 `companion/services/smtc_lyrics.py` 与 `firmware/src/apps/app_audio.cpp`。
+- **音乐频谱与双语歌词（UDP 端口 `4214`）**：32/128 段频谱（`0x02`）、点阵歌词位图（`0x05`）和黑胶三行滚动歌词（`0x08` PackBits）直接发到 `<设备IP>:4214`，参考 `companion/services/vfd_audio_sender.cs`、`companion/services/smtc_lyrics.py` 与 `firmware/src/apps/app_audio.cpp`。
 - **60FPS 实时屏幕镜像与遥控**：
   - **Wi-Fi 模式**：连接 `ws://<设备IP>:81/ws/screen` 接收差分压缩帧流，发送短文本指令（如 `A:0`、`K:right`、`T:1`）实现零延迟遥控；
   - **USB 模式**：ESP32-S3 原生 USB-CDC（`VID: 0x303A`）跑二进制帧头 `0xAA 0x55` + CRC-8 校验，编解码实现可直接参考 [studio/src/transport/codec.ts](../studio/src/transport/codec.ts)。
@@ -225,7 +227,7 @@ public:
 1. **本地卡片插件（`studio/plugins/cards/`）**
    - 无需改固件或重编译桌面端，放入一份 `*.json` 清单（支持 `http_json` 声明式字段提取，或 `script` 调用 `node`/`python`/`powershell` 输出末尾 JSON 行），启用后按间隔自动推送到日常简报 `S1..S4` 槽位。
 2. **原生 4 级灰度画布直推与硬件按键回传（`/v1` Open API）**
-   - 通过 `POST http://127.0.0.1:41740/v1/canvas/frame` 推送 `253×63` 的 2-bit 帧（支持 `4,048 B` 原始 `[MSB 2024B][LSB 2024B]`、JSON `gray2_b64`、或 `15,939 B` `0..3` 像素数组），同时 `GET /v1/input/events?since=<seq>` 轮询硬件三向拨轮与侧键事件。
+   - 通过 `POST http://127.0.0.1:41740/v1/canvas/frame` 推送 `253×63` 的 2-bit 帧（支持 **4 种格式**：`4,048 B` 原始 `[MSB 2024B][LSB 2024B]`、`2,024 B` 原始 1-bit、JSON `{"pixels":"<Base64(15,939B 0..3)>"}`、或 JSON `{"gray2_b64":"<Base64(4,048B)>"}`），同时 `GET /v1/input/events?since=<seq>` 轮询 16 槽环形队列中的硬件三向拨轮与侧键事件（详见 [studio/OPEN_API.md](../studio/OPEN_API.md)）。
    - **安全看门狗**：超过 `5 秒` 未收到新帧自动释放接管并恢复时钟页面；长按 `SW2` 侧键或调用 `POST /v1/canvas/release` 亦可随时退出。零依赖 Python 示范见 [studio/examples/vfd_snake_gray4.py](../studio/examples/vfd_snake_gray4.py)。
 3. **4MB 离线独立插件槽（`ota_1` 分区，`0x410000`）**
    - **分区边界**：`app0` (`ota_0`) 位于 `0x10000`（4MB），`app1` (`ota_1`) 位于 `0x410000`（4MB），绝不动 `nvs`（`0x9000`）与 `spiffs`（`0x810000`）。
@@ -233,4 +235,4 @@ public:
      1. 写入/上传阶段仅校验 `0xE9` 镜像魔数与 `esp_app_desc_t` 合法性，流式上传中途断电绝不修改引导区；
      2. **必须在插件 `setup()` 第一行、任何外设初始化之前**调用 `esp_ota_set_boot_partition(ota0)`，确保任何异常复位、断电重开或长按侧键重启都自动回到主固件 `app0`；
      3. Studio 内置 USB 1 秒救砖命令，仅向 `0xE000` 写入 8KB `boot_app0` 引导区即可恢复主系统。
-   - **完整示范工程**：参考 [firmware_plugins/life_gray4/](../firmware_plugins/life_gray4/)（4 级余晖生命游戏，编译后约 `284 KB`）。
+   - **严禁误用默认上传**：自建插件请只用 `pio run` 编译，然后通过 Studio、`/api/plugin-slot/upload` 或指定偏移 `0x410000` 的 `esptool` 刷入，详细步骤见 [firmware_plugins/life_gray4/README.md](../firmware_plugins/life_gray4/README.md)。

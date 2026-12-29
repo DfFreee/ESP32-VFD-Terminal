@@ -1240,7 +1240,7 @@ def build_preview_sheet_html(path: Path, stand_meta: dict, stl_info: dict):
 <div class="footer">
   <span>参数化脚本：enclosure/generate_enclosure.py</span>
   <span>核对基线：GP1247AI_PCB_Data_v1.0.json + #ENC-02 冻结契约</span>
-  <span>氢基米（结构师）出图 · 零干涉校验通过</span>
+  <span>GP1247AI 桌面 VFD 终端 · PCB1 V2.2</span>
 </div>
 </body>
 </html>

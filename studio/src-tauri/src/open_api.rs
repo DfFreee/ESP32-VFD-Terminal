@@ -230,7 +230,7 @@ pub fn build_openapi_spec(port: u16) -> serde_json::Value {
         "openapi": "3.0.3",
         "info": {
             "title": "GP1247AI Studio Local Open API",
-            "version": "1.2.0",
+            "version": "1.2.1",
             "description": "Local loopback API (127.0.0.1) to control GP1247AI VFD Terminal transparently over Wi-Fi or USB."
         },
         "servers": [{ "url": format!("http://127.0.0.1:{port}") }],
@@ -509,7 +509,7 @@ async fn handle_conn(
             let connected = t_mode == "usb" || t_mode == "wifi";
             let j = serde_json::json!({
                 "ok": true,
-                "studioVersion": "1.2.0",
+                "studioVersion": "1.2.1",
                 "transportMode": t_mode,
                 "connected": connected,
                 "host": wifi_host

@@ -517,7 +517,7 @@ export function App() {
                   GP1247AI STUDIO
                 </div>
                 <div className="text-[10px] tracking-wider text-[var(--text-muted)]">
-                  {desktopMode ? 'DESKTOP NATIVE · v1.2.0' : 'OPEN-SOURCE CONSOLE · v1.2.0'}
+                  {desktopMode ? 'DESKTOP NATIVE · v1.2.1' : 'OPEN-SOURCE CONSOLE · v1.2.1'}
                 </div>
               </div>
             </div>
@@ -712,7 +712,7 @@ export function App() {
 
           <div className="mt-auto hidden rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 text-[11px] leading-relaxed text-[var(--text-muted)] lg:block">
             <div className="font-mono font-semibold text-[var(--text)]">
-              GP1247AI Studio v1.2.0
+              GP1247AI Studio v1.2.1
             </div>
             {desktopMode ? (
               <div className="mt-2 space-y-2">
@@ -735,7 +735,7 @@ export function App() {
                   />
                 </label>
                 <div className="font-mono text-[10px] opacity-80">
-                  桌面原生版 v1.2.0 · 真四级灰度
+                  桌面原生版 v1.2.1 · 真四级灰度
                 </div>
               </div>
             ) : (
@@ -744,7 +744,7 @@ export function App() {
                   预留 Tauri v2 桌面壳适配层，当前纯浏览器直跑。
                 </div>
                 <div className="mt-1.5 font-mono text-[10px] opacity-80">
-                  桌面网页版 v1.2.0 · 真四级灰度
+                  桌面网页版 v1.2.1 · 真四级灰度
                 </div>
               </>
             )}

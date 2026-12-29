@@ -82,7 +82,7 @@ Write-Host "  firmware   : $BinApp ($((Get-Item -LiteralPath $BinApp).Length) B)
 New-Item -ItemType Directory -Force -Path $RelBin | Out-Null
 $Esptool = Join-Path $RelBin "esptool.exe"
 if (-not (Test-Path -LiteralPath $Esptool)) {
-    $legacy = ".\legacy_ref\release\bin\esptool.exe"
+    $legacy = ""
     if (Test-Path -LiteralPath $legacy) {
         Copy-Item -LiteralPath $legacy -Destination $Esptool -Force
         Write-Host "  copied esptool.exe from legacy release (read-only source)" -ForegroundColor Gray
@@ -146,7 +146,7 @@ $FlasherExe = Join-Path $Rel "VFD_Flasher.exe"
 if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] VFD_Flasher.cs compile failed!" -ForegroundColor Red; exit 1 }
 
 # Optional GB2312 external full font
-$FontSrc = ".\legacy_ref\release\cn10_gb2312.bin"
+$FontSrc = Join-Path $PSScriptRoot "..\release\cn10_gb2312.bin"
 $FontDst = Join-Path $Rel "cn10_gb2312.bin"
 if ((-not (Test-Path -LiteralPath $FontDst)) -and (Test-Path -LiteralPath $FontSrc)) {
     Copy-Item -LiteralPath $FontSrc -Destination $FontDst -Force

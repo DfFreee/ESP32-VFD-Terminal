@@ -147,10 +147,22 @@ input[type=range]{padding:0;accent-color:var(--ac)}
         <button id="bDnd" onclick="tog('dndMute')">免打扰静音</button>
         <button id="bSwp" onclick="tog('wheelSwap')">拨轮反转</button>
       </div>
+      <div class="sub">蜂鸣器触发源（9 项自定义）</div>
+      <div class="g3">
+        <button id="bm0" onclick="togBm(0)">拨轮按键</button>
+        <button id="bm1" onclick="togBm(1)">开机旋律</button>
+        <button id="bm2" onclick="togBm(2)">启辉电弧</button>
+        <button id="bm3" onclick="togBm(3)">雷暴闪电</button>
+        <button id="bm4" onclick="togBm(4)">界面过渡</button>
+        <button id="bm5" onclick="togBm(5)">番茄提示</button>
+        <button id="bm6" onclick="togBm(6)">待办久坐</button>
+        <button id="bm7" onclick="togBm(7)">消息通知</button>
+        <button id="bm8" onclick="togBm(8)">音乐小游戏</button>
+      </div>
     </section>
 
     <section class="card">
-      <div class="ch"><h2>荧光管动效与摘要布局</h2><span class="pill">NVS v26</span></div>
+      <div class="ch"><h2>荧光管动效与摘要布局</h2><span class="pill">NVS v27</span></div>
       <div class="g3">
         <button id="bBoot" onclick="tog('rhineBootAnim')">开机动画</button>
         <button id="bSfx" onclick="tog('bootSfxEn')">启辉电弧音效</button>
@@ -272,6 +284,7 @@ async function post(url,obj){
 }
 async function setCfg(o){try{await post('/api/settings',o);toast('已保存并生效');setTimeout(loadStatus,260);}catch(e){toast('保存失败');}}
 function tog(k){const cur=k==='wheelSwap'?(S[k]===1):!!S[k];const o={};o[k]=cur?0:1;setCfg(o);}
+function togBm(b){const cur=(S.buzzerMask??511);setCfg({buzzerMask:(cur^(1<<b))});}
 async function sw2(ev){try{await post('/api/input/sw2',{event:ev});}catch(_){}}
 async function fx(cmd){try{await fetch('/api/fx?cmd='+cmd,{method:'POST'});toast(cmd==='emp'?'已注入 EMP':'已触发启辉');}catch(_){toast('触发失败');}}
 async function wxDemo(cmd){try{await fetch('/api/wxdemo?cmd='+encodeURIComponent(cmd),{method:'POST'});toast(cmd==='off'?'已恢复真实天气':'已切换试播：'+cmd);}catch(_){toast('天气试播失败');}}
@@ -297,6 +310,7 @@ async function loadStatus(){
     if(document.activeElement!==$('ml')){$('ml').value=j.manualLevel||6;$('mlVal').textContent=j.manualLevel||6;}
     if(document.activeElement!==$('bv')){$('bv').value=j.buzVol??5;$('bvVal').textContent=j.buzVol??5;}
     mark('bClk',!!j.buzClick);mark('bDnd',!!j.dndMute);mark('bSwp',j.wheelSwap===1);
+    {const bm=(j.buzzerMask??511);for(let i=0;i<9;i++)mark('bm'+i,!!(bm&(1<<i)));}
     mark('bBoot',j.rhineBootAnim!==false);mark('bSfx',j.bootSfxEn!==false);mark('bAge',j.ballastAgingEn!==false);
     for(let i=0;i<4;i++)mark('af'+i,(j.ballastAgingFreq??1)===i);
     mark('wa0',(j.wakeAnimMode??0)===0);mark('wa1',(j.wakeAnimMode??0)===1);

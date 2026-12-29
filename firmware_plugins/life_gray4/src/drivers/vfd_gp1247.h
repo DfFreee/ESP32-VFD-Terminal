@@ -7,7 +7,7 @@
 // ============================================================================
 // Futaba GP1247AI VFD driver (253x63, SPI2, 180-degree software rotation).
 //
-// GP1247AI real hardware implementation, per Futaba GP1247AI datasheet
+// FW-02 real hardware implementation, per Futaba_GP1247AI_Specification-v3
 // (pp.7-17):
 //   - SPI2 (FSPI) 4 MHz (<= 4.167 MHz), LSBFIRST, SPI_MODE0, software CS (IO10)
 //   - Hardware reset (IO9) + 0xAA software reset (+15 ms) + full init table

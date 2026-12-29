@@ -154,6 +154,7 @@ private:
     void serviceBili(uint32_t nowMs);
     void handlePomo();
     void triggerWeatherFetch(bool geocodeCity);
+    void invalidateAndRefreshWeather(bool needGeo);
     static void weatherTaskEntry(void* arg);
     void handleSettings();
     void handleWifi();

@@ -2,7 +2,7 @@
 """GP1247AI VFD 兜底一行命令推送 CLI（零第三方依赖）。
 
 用法:
-  python vfd_notify.py "标题" "正文" [--source Antigravity] [--priority 0|1]
+  python vfd_notify.py "标题" "正文" [--source MyScript] [--priority 0|1]
                        [--melody 0|1|2|3] [--ip 192.168.x.x] [--config config.json]
 """
 from __future__ import annotations

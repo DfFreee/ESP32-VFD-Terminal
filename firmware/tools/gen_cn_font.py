@@ -16,7 +16,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_FONT = r"fonts/fusion-pixel-10px-monospaced-zh_hans.ms.bitmap.ttf"
+DEFAULT_FONT = r"fusion-pixel-10px-monospaced-zh_hans.ms.bitmap.ttf"
 OUT_HEADER = os.path.join(ROOT, "include", "fonts_cn_10x10.h")
 
 # Strip comments & rawliteral WebUI HTML before scanning C++ string literals

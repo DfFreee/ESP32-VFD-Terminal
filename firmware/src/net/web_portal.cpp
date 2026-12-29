@@ -668,6 +668,9 @@ void WebPortal::handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap) {
     memcpy(oldPass, cfg_.wifiPass, sizeof(oldPass));
     bool wifiChanged = false;
     bool wxChanged = false;
+    bool wxCityChanged = false;
+    bool wxGotCoords = false;
+    bool wxGotLocId = false;
     bool pushManualB = false;
     uint16_t manualBVal = cfg_.vfd_brightness;
     const bool autoBWas = cfg_.autoBrightness;
@@ -729,7 +732,12 @@ void WebPortal::handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap) {
                 applied++;
             } else if (strcmp(key, "buzClick") == 0) {
                 cfg_.buzzer_click = (atoi(val) != 0);
-                buzzer_.setClickEnabled(cfg_.buzzer_click);
+                cfg_.setBuzzerMask(cfg_.buzzer_click ? (cfg_.buzzerMask() | BZM_WHEEL_CLICK) : (cfg_.buzzerMask() & ~BZM_WHEEL_CLICK));
+                buzzer_.setClickEnabled(cfg_.buzzer_click && cfg_.buzzerEnabled(BZM_WHEEL_CLICK));
+                applied++;
+            } else if (strcmp(key, "buzzerMask") == 0) {
+                cfg_.setBuzzerMask(static_cast<uint16_t>(atoi(val)));
+                buzzer_.setClickEnabled(cfg_.buzzer_click && cfg_.buzzerEnabled(BZM_WHEEL_CLICK));
                 applied++;
             } else if (strcmp(key, "dndMute") == 0) {
                 cfg_.dnd_mute = (atoi(val) != 0);
@@ -751,13 +759,32 @@ void WebPortal::handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap) {
                 strncpy(cfg_.wifiPass, val, sizeof(cfg_.wifiPass) - 1);
                 wifiChanged = true;
                 applied++;
-            } else if (strcmp(key, "wxCity") == 0) {
+            } else if (strcmp(key, "wxCity") == 0 || strcmp(key, "city") == 0) {
+                if (strncmp(cfg_.weatherCity, val, sizeof(cfg_.weatherCity) - 1) != 0) {
+                    wxCityChanged = true;
+                }
                 memset(cfg_.weatherCity, 0, sizeof(cfg_.weatherCity));
                 strncpy(cfg_.weatherCity, val, sizeof(cfg_.weatherCity) - 1);
                 wxChanged = true;
                 applied++;
+            } else if (strcmp(key, "lat") == 0) {
+                const float v = strtof(val, nullptr);
+                if (isfinite(v) && v >= -90.0f && v <= 90.0f) {
+                    cfg_.weatherLat = v;
+                    wxGotCoords = true;
+                    wxChanged = true;
+                    applied++;
+                }
+            } else if (strcmp(key, "lon") == 0) {
+                const float v = strtof(val, nullptr);
+                if (isfinite(v) && v >= -180.0f && v <= 180.0f) {
+                    cfg_.weatherLon = v;
+                    wxGotCoords = true;
+                    wxChanged = true;
+                    applied++;
+                }
             } else if (strcmp(key, "wxSource") == 0 || strcmp(key, "wxSrc") == 0) {
-                cfg_.weatherSource = (atoi(val) != 0) ? 1 : 0; // 0=Auto(QWeather+Fallback), 1=Open-Meteo only
+                cfg_.weatherSource = (atoi(val) != 0) ? 1 : 0;
                 wxChanged = true;
                 applied++;
             } else if (strcmp(key, "qwHost") == 0) {
@@ -769,15 +796,16 @@ void WebPortal::handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap) {
                     applied++;
                 }
             } else if (strcmp(key, "qwKey") == 0) {
-                if (val[0] != '\0') { // empty preserves existing stored key
+                if (val[0] != '\0') {
                     memset(cfg_.qweatherKey, 0, sizeof(cfg_.qweatherKey));
                     strncpy(cfg_.qweatherKey, val, sizeof(cfg_.qweatherKey) - 1);
                     wxChanged = true;
                     applied++;
                 }
-            } else if (strcmp(key, "qwLocId") == 0) {
+            } else if (strcmp(key, "qwLocId") == 0 || strcmp(key, "locId") == 0) {
                 memset(cfg_.qweatherLocId, 0, sizeof(cfg_.qweatherLocId));
                 strncpy(cfg_.qweatherLocId, val, sizeof(cfg_.qweatherLocId) - 1);
+                wxGotLocId = true;
                 wxChanged = true;
                 applied++;
             } else if (strcmp(key, "wxRefresh") == 0) {
@@ -791,6 +819,7 @@ void WebPortal::handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap) {
                 applied++;
             } else if (strcmp(key, "bootSfxEn") == 0) {
                 cfg_.bootSfxEn = (atoi(val) != 0);
+                cfg_.setBuzzerMask(cfg_.bootSfxEn ? (cfg_.buzzerMask() | BZM_TUBE_ARC) : (cfg_.buzzerMask() & ~BZM_TUBE_ARC));
                 applied++;
             } else if (strcmp(key, "ballastAgingEn") == 0) {
                 cfg_.ballastAgingEn = (atoi(val) != 0);
@@ -855,13 +884,16 @@ void WebPortal::handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap) {
         if (ackOut && ackCap) snprintf(ackOut, ackCap, "ERR_NO_KEY");
         return;
     }
+    if (wxCityChanged && !wxGotLocId) {
+        cfg_.qweatherLocId[0] = '\0';
+    }
     if (cbs_.setManualBrightness && (pushManualB || (autoBWas && !cfg_.autoBrightness))) {
         cbs_.setManualBrightness(pushManualB ? manualBVal : cfg_.vfd_brightness);
     } else if (cbs_.saveSettings) {
         cbs_.saveSettings();
     }
-    if (wxChanged && WiFi.status() == WL_CONNECTED) {
-        triggerWeatherFetch(true);
+    if (wxChanged) {
+        invalidateAndRefreshWeather(wxCityChanged && !wxGotCoords && cfg_.qweatherLocId[0] == '\0');
     }
     const bool credsChanged = wifiChanged &&
         (strcmp(cfg_.wifiSsid, oldSsid) != 0 || strcmp(cfg_.wifiPass, oldPass) != 0);
@@ -929,7 +961,7 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
     appStr(snap_.ipStr);
     appFmt(",\"ap\":%s,\"fps\":%.1f,\"vfdIntHz\":%.1f,\"avgBytes\":%lu,\"brightness\":%u,\"sleeping\":%s,"
            "\"autoB\":%s,\"minB\":%u,\"maxB\":%u,\"manualB\":%u,\"manualLevel\":%u,\"ldrLux\":%.1f,\"autoTarget\":%u,"
-           "\"buzVol\":%u,\"buzClick\":%s,\"dndMute\":%s,\"sitMin\":%u,\"bamLab\":%s,"
+           "\"buzVol\":%u,\"buzClick\":%s,\"buzzerMask\":%u,\"dndMute\":%s,\"sitMin\":%u,\"bamLab\":%s,"
            "\"radarSleep\":%s,\"radarSec\":%u,\"shift\":%s,\"clock24h\":%s,"
            "\"uiTheme\":%u,\"pageAnimMode\":%u,\"rhineBootAnim\":%s,"
            "\"tubeFx\":%u,\"tubeIgn\":%u,\"tubeSlp\":%u,\"tubeAge\":%u,\"wheelSwap\":%u,"
@@ -942,7 +974,8 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
            static_cast<unsigned>(cfg_.autoMaxBright), static_cast<unsigned>(cfg_.vfd_brightness),
            static_cast<unsigned>(cfg_.manualBrightLevel), safeJsonFloat(snap_.ldrLux),
            static_cast<unsigned>(snap_.autoBrightTarget),
-           static_cast<unsigned>(cfg_.buzzer_volume), bStr(cfg_.buzzer_click), bStr(cfg_.dnd_mute),
+           static_cast<unsigned>(cfg_.buzzer_volume), bStr(cfg_.buzzer_click),
+           static_cast<unsigned>(cfg_.buzzerMask()), bStr(cfg_.dnd_mute),
            static_cast<unsigned>(cfg_.sit_remind_min), bStr(cfg_.bam_lab_mode),
            bStr(cfg_.radarSleepEnabled), static_cast<unsigned>(cfg_.radarTimeoutSec),
            bStr(cfg_.burnInShiftEnabled), bStr(cfg_.clock24h),
@@ -2278,6 +2311,21 @@ void WebPortal::weatherTaskEntry(void* arg) {
     vTaskDelete(nullptr);
 }
 
+void WebPortal::invalidateAndRefreshWeather(bool needGeo) {
+    snap_.dailyWxCount = 0;
+    snap_.hasWeatherMinMax = false;
+    wxDailyLoaded_ = false;
+    wxCacheLoaded_ = false;
+    snap_.weatherLastErr[0] = '\0';
+    taskENTER_CRITICAL(&weatherMux_);
+    weatherGen_++;
+    stagedWx_.ready = false;
+    taskEXIT_CRITICAL(&weatherMux_);
+    if (snap_.wifiConnected || WiFi.status() == WL_CONNECTED) {
+        triggerWeatherFetch(needGeo);
+    }
+}
+
 void WebPortal::triggerWeatherFetch(bool geocodeCity) {
     if (!snap_.wifiConnected) return;
     if (weatherFetching_) {
@@ -3383,7 +3431,15 @@ void WebPortal::handleSettings() {
     }
     // V4.0 (NVS v15): buzzer volume / click / DND / sit reminder / BAM lab switch
     if (server_.hasArg("buzVol")) cfg_.buzzer_volume = static_cast<uint8_t>(constrain(server_.arg("buzVol").toInt(), 0, 8));
-    if (server_.hasArg("buzClick")) cfg_.buzzer_click = server_.arg("buzClick").toInt() != 0;
+    if (server_.hasArg("buzClick")) {
+        cfg_.buzzer_click = server_.arg("buzClick").toInt() != 0;
+        cfg_.setBuzzerMask(cfg_.buzzer_click ? (cfg_.buzzerMask() | BZM_WHEEL_CLICK) : (cfg_.buzzerMask() & ~BZM_WHEEL_CLICK));
+        buzzer_.setClickEnabled(cfg_.buzzer_click && cfg_.buzzerEnabled(BZM_WHEEL_CLICK));
+    }
+    if (server_.hasArg("buzzerMask")) {
+        cfg_.setBuzzerMask(static_cast<uint16_t>(server_.arg("buzzerMask").toInt()));
+        buzzer_.setClickEnabled(cfg_.buzzer_click && cfg_.buzzerEnabled(BZM_WHEEL_CLICK));
+    }
     if (server_.hasArg("dndMute")) cfg_.dnd_mute = server_.arg("dndMute").toInt() != 0;
     if (server_.hasArg("sitMin")) {
         const int v = server_.arg("sitMin").toInt();
@@ -3458,6 +3514,7 @@ void WebPortal::handleSettings() {
     }
     if (server_.hasArg("bootSfxEn")) {
         cfg_.bootSfxEn = (server_.arg("bootSfxEn").toInt() != 0);
+        cfg_.setBuzzerMask(cfg_.bootSfxEn ? (cfg_.buzzerMask() | BZM_TUBE_ARC) : (cfg_.buzzerMask() & ~BZM_TUBE_ARC));
     }
     if (server_.hasArg("ballastAgingEn")) {
         cfg_.ballastAgingEn = (server_.arg("ballastAgingEn").toInt() != 0);
@@ -3545,12 +3602,109 @@ void WebPortal::handleSettings() {
         const int cent = static_cast<int>(lroundf(server_.arg("ahtBriK").toFloat() * 100.0f));
         cfg_.ahtBriKCent = static_cast<uint8_t>(constrain(cent, 0, 50));
     }
-    // V3.8.31: apply the level to the tube NOW (and persist once; setManualBrightness
-    // already calls saveSettings(), so avoid a redundant second NVS write).
+    // #FW-46: full Wi-Fi + weather field parity with handleUsbSetKv() + instant cache invalidation & refetch!
+    bool wxChangedHttp = false;
+    bool wxCityChangedHttp = false;
+    bool wxGotCoordsHttp = false;
+    bool wxGotLocIdHttp = false;
+    if (server_.hasArg("wxCity") || server_.hasArg("city")) {
+        String c = server_.hasArg("wxCity") ? server_.arg("wxCity") : server_.arg("city");
+        c.trim();
+        if (c.length() > 0) {
+            if (strncmp(cfg_.weatherCity, c.c_str(), sizeof(cfg_.weatherCity) - 1) != 0) wxCityChangedHttp = true;
+            memset(cfg_.weatherCity, 0, sizeof(cfg_.weatherCity));
+            strncpy(cfg_.weatherCity, c.c_str(), sizeof(cfg_.weatherCity) - 1);
+            wxChangedHttp = true;
+        }
+    }
+    if (server_.hasArg("lat")) {
+        const float v = server_.arg("lat").toFloat();
+        if (isfinite(v) && v >= -90.0f && v <= 90.0f) {
+            cfg_.weatherLat = v;
+            wxGotCoordsHttp = true;
+            wxChangedHttp = true;
+        }
+    }
+    if (server_.hasArg("lon")) {
+        const float v = server_.arg("lon").toFloat();
+        if (isfinite(v) && v >= -180.0f && v <= 180.0f) {
+            cfg_.weatherLon = v;
+            wxGotCoordsHttp = true;
+            wxChangedHttp = true;
+        }
+    }
+    if (server_.hasArg("wxSource") || server_.hasArg("wxSrc")) {
+        const String s = server_.hasArg("wxSource") ? server_.arg("wxSource") : server_.arg("wxSrc");
+        cfg_.weatherSource = (s.toInt() != 0) ? 1 : 0;
+        wxChangedHttp = true;
+    }
+    if (server_.hasArg("qwHost")) {
+        char cleanHost[sizeof(cfg_.qweatherHost)]{};
+        if (sanitizeQweatherHost(server_.arg("qwHost"), cleanHost, sizeof(cleanHost))) {
+            memset(cfg_.qweatherHost, 0, sizeof(cfg_.qweatherHost));
+            strncpy(cfg_.qweatherHost, cleanHost, sizeof(cfg_.qweatherHost) - 1);
+            wxChangedHttp = true;
+        }
+    }
+    if (server_.hasArg("qwKey")) {
+        String k = server_.arg("qwKey");
+        k.trim();
+        if (k.length() > 0) {
+            memset(cfg_.qweatherKey, 0, sizeof(cfg_.qweatherKey));
+            strncpy(cfg_.qweatherKey, k.c_str(), sizeof(cfg_.qweatherKey) - 1);
+            wxChangedHttp = true;
+        }
+    }
+    if (server_.hasArg("qwLocId") || server_.hasArg("locId")) {
+        String lid = server_.hasArg("qwLocId") ? server_.arg("qwLocId") : server_.arg("locId");
+        lid.trim();
+        memset(cfg_.qweatherLocId, 0, sizeof(cfg_.qweatherLocId));
+        strncpy(cfg_.qweatherLocId, lid.c_str(), sizeof(cfg_.qweatherLocId) - 1);
+        wxGotLocIdHttp = true;
+        wxChangedHttp = true;
+    }
+    if (server_.hasArg("wxRefresh") && server_.arg("wxRefresh").toInt() != 0) {
+        wxChangedHttp = true;
+    }
+    if (wxCityChangedHttp && !wxGotLocIdHttp) {
+        cfg_.qweatherLocId[0] = '\0';
+    }
+    char oldHttpSsid[sizeof(cfg_.wifiSsid)]{};
+    char oldHttpPass[sizeof(cfg_.wifiPass)]{};
+    strncpy(oldHttpSsid, cfg_.wifiSsid, sizeof(oldHttpSsid) - 1);
+    strncpy(oldHttpPass, cfg_.wifiPass, sizeof(oldHttpPass) - 1);
+    bool wifiHttpChanged = false;
+    if (server_.hasArg("wifiSsid") || server_.hasArg("ssid")) {
+        String s = server_.hasArg("wifiSsid") ? server_.arg("wifiSsid") : server_.arg("ssid");
+        s.trim();
+        if (s.length() > 0) {
+            memset(cfg_.wifiSsid, 0, sizeof(cfg_.wifiSsid));
+            strncpy(cfg_.wifiSsid, s.c_str(), sizeof(cfg_.wifiSsid) - 1);
+            wifiHttpChanged = true;
+        }
+    }
+    if (server_.hasArg("wifiPass") || server_.hasArg("pass")) {
+        String p = server_.hasArg("wifiPass") ? server_.arg("wifiPass") : server_.arg("pass");
+        if (p.length() > 0) {
+            memset(cfg_.wifiPass, 0, sizeof(cfg_.wifiPass));
+            strncpy(cfg_.wifiPass, p.c_str(), sizeof(cfg_.wifiPass) - 1);
+            wifiHttpChanged = true;
+        }
+    }
     if (cbs_.setManualBrightness && (pushManualB || (autoBWas && !cfg_.autoBrightness))) {
         cbs_.setManualBrightness(pushManualB ? manualBVal : cfg_.vfd_brightness);
     } else if (cbs_.saveSettings) {
         cbs_.saveSettings();
+    }
+    if (wxChangedHttp) {
+        invalidateAndRefreshWeather(wxCityChangedHttp && !wxGotCoordsHttp && cfg_.qweatherLocId[0] == '\0');
+    }
+    if (wifiHttpChanged && (strcmp(cfg_.wifiSsid, oldHttpSsid) != 0 || strcmp(cfg_.wifiPass, oldHttpPass) != 0)) {
+        server_.send(200, "text/plain", "REBOOTING");
+        uint32_t atMs = millis() + 900UL;
+        if (atMs == 0) atMs = 1UL;
+        pendingRebootAtMs_ = atMs;
+        return;
     }
     server_.send(200, "text/plain", "SAVED");
 }
@@ -3899,10 +4053,10 @@ void WebPortal::handleNotifyPost() {
         if (!cfg_.dnd_mute) {
             // FW-13 P1: priority-0 notifications honor melody id exactly like main high-priority path
             switch (melody) {
-                case 1: buzzer_.playAiDone(); break;
-                case 2: buzzer_.playPomodoroWin(); break;
-                case 3: buzzer_.playSitReminder(); break;
-                default: buzzer_.playMessage(); break;
+                case 1: if (cfg_.buzzerEnabled(BZM_NOTIFY))   buzzer_.playAiDone(); break;
+                case 2: if (cfg_.buzzerEnabled(BZM_POMODORO)) buzzer_.playPomodoroWin(); break;
+                case 3: if (cfg_.buzzerEnabled(BZM_REMINDER)) buzzer_.playSitReminder(); break;
+                default: if (cfg_.buzzerEnabled(BZM_NOTIFY))  buzzer_.playMessage(); break;
             }
         }
     }

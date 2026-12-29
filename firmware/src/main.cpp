@@ -93,10 +93,10 @@ static WebPortal gPortal(gVfd, gSd, gStore, gAppBadApple, gAppPomodoro, gRadar, 
 static OffloadLink gOffload;
 
 // FW-17B Rhine motion engine hooks (micro acoustics respect volume / DND mute / alert=false)
-static void rhineHookTypeTick(uint8_t step) { gBuzzer.playRhineTypeTick(step); }
-static void rhineHookConfirm() { gBuzzer.playRhineConfirm(); }
-static void rhineHookDecrypt() { gBuzzer.playRhineDecrypt(); }
-static void rhineHookMuelsyseDrop() { gBuzzer.playMuelsyseDrop(); }
+static void rhineHookTypeTick(uint8_t step) { if (gCfg.buzzerEnabled(BZM_UI_TRANS)) gBuzzer.playRhineTypeTick(step); }
+static void rhineHookConfirm() { if (gCfg.buzzerEnabled(BZM_UI_TRANS)) gBuzzer.playRhineConfirm(); }
+static void rhineHookDecrypt() { if (gCfg.buzzerEnabled(BZM_UI_TRANS)) gBuzzer.playRhineDecrypt(); }
+static void rhineHookMuelsyseDrop() { if (gCfg.buzzerEnabled(BZM_UI_TRANS)) gBuzzer.playMuelsyseDrop(); }
 static const UiTransitionEngine::Hooks kRhineHooks = {
     rhineHookTypeTick, rhineHookConfirm, rhineHookDecrypt, rhineHookMuelsyseDrop
 };
@@ -182,6 +182,8 @@ static constexpr uint8_t LAB_GAME   = 3;
 static constexpr uint8_t LAB_PLUGIN = 4;
 static constexpr uint8_t LAB_BASE_COUNT = 4;
 static constexpr uint8_t LAB_ITEM_COUNT = 5;
+static bool     gClockStyleDirty = false;
+static uint32_t gClockStyleDirtyAtMs = 0;
 static uint32_t gPendingPluginRestartMs = 0;
 static uint8_t labActiveCount() {
     return pluginSlot().inspect().installed ? LAB_ITEM_COUNT : LAB_BASE_COUNT;
@@ -296,35 +298,51 @@ static void loadSettings() {
             };
             if (oldVer == SETTINGS_SCHEMA_VERSION && len == sizeof(DeviceSettings)) {
                 migrated = true;
+            } else if (oldVer == 26) {
+                reloadPrefix(offsetof(DeviceSettings, buzzerMaskLo));
+                uint16_t mask = BZM_ALL;
+                if (!tmp.buzzer_click) mask &= static_cast<uint16_t>(~BZM_WHEEL_CLICK);
+                if (!tmp.bootSfxEn)    mask &= static_cast<uint16_t>(~BZM_TUBE_ARC);
+                tmp.setBuzzerMask(mask);
+                tmp.version = SETTINGS_SCHEMA_VERSION;
+                migrated = true;
+                didMigrate = true;
             } else if (oldVer == 25) {
-                // v25 -> v26 (FW-44): read exact v25 prefix before wakeAnimMode; preserve all v25 settings losslessly.
                 reloadPrefix(offsetof(DeviceSettings, wakeAnimMode));
-                tmp.wakeAnimMode = 0; // default: soft spark wake 320ms
+                tmp.wakeAnimMode = 0;
+                uint16_t mask = BZM_ALL;
+                if (!tmp.buzzer_click) mask &= static_cast<uint16_t>(~BZM_WHEEL_CLICK);
+                if (!tmp.bootSfxEn)    mask &= static_cast<uint16_t>(~BZM_TUBE_ARC);
+                tmp.setBuzzerMask(mask);
                 tmp.version = SETTINGS_SCHEMA_VERSION;
                 migrated = true;
                 didMigrate = true;
             } else if (oldVer == 24) {
-                // v24 -> v26 (FW-43/FW-44): read exact v24 prefix before bootSfxEn; preserve all v24 settings losslessly.
                 reloadPrefix(offsetof(DeviceSettings, bootSfxEn));
                 tmp.bootSfxEn = true;
                 tmp.ballastAgingEn = true;
                 tmp.ballastAgingFreq = 1;
                 tmp.wakeAnimMode = 0;
+                uint16_t mask = BZM_ALL;
+                if (!tmp.buzzer_click) mask &= static_cast<uint16_t>(~BZM_WHEEL_CLICK);
+                tmp.setBuzzerMask(mask);
                 tmp.version = SETTINGS_SCHEMA_VERSION;
                 migrated = true;
                 didMigrate = true;
             } else if (oldVer == 23) {
-                // v23 -> v25 (FW-35/FW-43): read exact v23 prefix before grayMode; preserve all v23 settings losslessly.
                 reloadPrefix(offsetof(DeviceSettings, grayMode));
                 tmp.grayMode = 1;
                 tmp.bootSfxEn = true;
                 tmp.ballastAgingEn = true;
                 tmp.ballastAgingFreq = 1;
+                tmp.wakeAnimMode = 0;
+                uint16_t mask = BZM_ALL;
+                if (!tmp.buzzer_click) mask &= static_cast<uint16_t>(~BZM_WHEEL_CLICK);
+                tmp.setBuzzerMask(mask);
                 tmp.version = SETTINGS_SCHEMA_VERSION;
                 migrated = true;
                 didMigrate = true;
             } else if (oldVer == 22) {
-                // v22 -> v25 (FW-31/FW-35/FW-43): read exact v22 prefix before summaryLayout; preserve all v22 settings losslessly.
                 reloadPrefix(offsetof(DeviceSettings, summaryLayout));
                 tmp.summaryLayout = 0;
                 tmp.summaryOrder[0] = 0; tmp.summaryOrder[1] = 1; tmp.summaryOrder[2] = 2; tmp.summaryOrder[3] = 3;
@@ -332,11 +350,14 @@ static void loadSettings() {
                 tmp.bootSfxEn = true;
                 tmp.ballastAgingEn = true;
                 tmp.ballastAgingFreq = 1;
+                tmp.wakeAnimMode = 0;
+                uint16_t mask = BZM_ALL;
+                if (!tmp.buzzer_click) mask &= static_cast<uint16_t>(~BZM_WHEEL_CLICK);
+                tmp.setBuzzerMask(mask);
                 tmp.version = SETTINGS_SCHEMA_VERSION;
                 migrated = true;
                 didMigrate = true;
             } else if (oldVer == 21) {
-                // v21 -> v25 (FW-24/FW-31/FW-35/FW-43): preserve all user settings losslessly
                 reloadPrefix(offsetof(DeviceSettings, summaryLayout));
                 tmp.wheelSwapLR = 0;
                 tmp.summaryLayout = 0;
@@ -345,6 +366,10 @@ static void loadSettings() {
                 tmp.bootSfxEn = true;
                 tmp.ballastAgingEn = true;
                 tmp.ballastAgingFreq = 1;
+                tmp.wakeAnimMode = 0;
+                uint16_t mask = BZM_ALL;
+                if (!tmp.buzzer_click) mask &= static_cast<uint16_t>(~BZM_WHEEL_CLICK);
+                tmp.setBuzzerMask(mask);
                 tmp.version = SETTINGS_SCHEMA_VERSION;
                 migrated = true;
                 didMigrate = true;
@@ -497,7 +522,12 @@ static void loadSettings() {
     if (gCfg.defaultApp >= static_cast<uint8_t>(AppId::COUNT) || !isMainRingApp(gCfg.defaultApp)) {
         gCfg.defaultApp = static_cast<uint8_t>(AppId::CLOCK);
     }
-    if (gCfg.clockStyle > 2) gCfg.clockStyle = 0; // FW-12: 3 dials only, legacy NVS >2 falls back to dial 0
+    const uint8_t maxClock = (gCfg.uiTheme == 0) ? 3 : 2;
+    if (gCfg.clockStyle > maxClock) gCfg.clockStyle = 0;
+    gCfg.buzzerMaskHi &= 0x01u;
+    if (gCfg.buzzerMask() == 0 && gCfg.buzzer_click) {
+        gCfg.setBuzzerMask(BZM_WHEEL_CLICK);
+    }
     // FW-17 v21 & FW-31 v23 tail clamps
     if (gCfg.uiTheme > 1) gCfg.uiTheme = 0;
     if (gCfg.pageAnimMode > 2) gCfg.pageAnimMode = 2;
@@ -653,7 +683,7 @@ static void fireTodoAlert(const char* banner, uint32_t nowMs) {
         gLastRenderMs = 0;
     }
     gPopInfo.triggerAlert(banner, nowMs, 9500UL);
-    gBuzzer.playMessage();
+    if (gCfg.buzzerEnabled(BZM_REMINDER)) gBuzzer.playMessage();
     Serial.printf("[TODO-ALERT] %s\n", banner);
 }
 
@@ -915,7 +945,7 @@ static void handleSw2Event(Sw2Button::Event ev, uint32_t nowMs) {
         gPopInfo.trigger(cn ? "已开启勿扰静音" : "DND MUTE ON", nowMs, 1600);
     } else {
         gPopInfo.trigger(cn ? "已关闭勿扰静音" : "DND MUTE OFF", nowMs, 1600);
-        gBuzzer.playConfirmBeep();      // very light confirmation blip
+        if (gCfg.buzzerEnabled(BZM_UI_TRANS)) gBuzzer.playConfirmBeep();
     }
     gVfd.invalidate();
     Serial.printf("[SW2] DND mute %s\n", gCfg.dnd_mute ? "ON" : "OFF");
@@ -1096,10 +1126,10 @@ static void triggerThemeSwitch(uint8_t newTheme, uint32_t nowMs) {
     // 4) 60FPS bidirectional 4-level phosphor scan curtain + MLT-7525 theme chime
     if (newTheme == 1) {
         gTransitions.beginThemeToLone(nowMs, kRhineHooks);
-        gBuzzer.playRhineThemeChime();
+        if (gCfg.buzzerEnabled(BZM_UI_TRANS)) gBuzzer.playRhineThemeChime();
     } else {
         gTransitions.beginThemeToM3e(nowMs, kRhineHooks);
-        gBuzzer.playM3eThemeChime();
+        if (gCfg.buzzerEnabled(BZM_UI_TRANS)) gBuzzer.playM3eThemeChime();
     }
     gVfd.invalidate();
     gLastRenderMs = 0;
@@ -1570,7 +1600,8 @@ static void handleMenuWheel(WheelEvent ev) {
             syncMenuTargets(false);
         } else if (gMenuIdx == MITEM_CLICK) {
             gCfg.buzzer_click = !gCfg.buzzer_click;
-            gBuzzer.setClickEnabled(gCfg.buzzer_click);
+            gCfg.setBuzzerMask(gCfg.buzzer_click ? (gCfg.buzzerMask() | BZM_WHEEL_CLICK) : (gCfg.buzzerMask() & ~BZM_WHEEL_CLICK));
+            gBuzzer.setClickEnabled(gCfg.buzzer_click && gCfg.buzzerEnabled(BZM_WHEEL_CLICK));
             saveSettings();
             syncMenuTargets(false);
             showToast(zh ? (gCfg.buzzer_click ? "按键音: 开" : "按键音: 关")
@@ -1609,7 +1640,7 @@ static void dispatchWheelEvent(WheelEvent ev, uint32_t nowMs) {
         setDisplayPower(true);
         return;
     }
-    gBuzzer.playClick();                 // FW-03: 2700 Hz / 4 ms crisp wheel click
+    gBuzzer.playClick();                 // gated by setClickEnabled(BZM_WHEEL_CLICK)
     // #V12-A: EXT_CANVAS mode intercepts wheel input and broadcasts to host!
     if (extCanvas().isActive(nowMs)) {
         const char* k = "OK";
@@ -1733,8 +1764,9 @@ static void dispatchWheelEvent(WheelEvent ev, uint32_t nowMs) {
                 } else {
                     const uint8_t st = (gCfg.clockStyle < 4) ? gCfg.clockStyle : 0;
                     showToast((gCfg.language == 1) ? CLK_CN[st] : CLK_EN[st], 950);
-                    // #FW-38A: no cold-cathode flicker on M3E clock dial switches (only true boot / radar wake)
                 }
+                gClockStyleDirty = true;
+                gClockStyleDirtyAtMs = millis();
             } else if (gActiveAppId == AppId::PCMON && ev == WheelEvent::OK_SHORT) {
                 static const char* const PCM_CN[4] = {"1/4 实时示波", "2/4 双环仪表", "3/4 三栏概览", "4/4 四轨负载"};
                 static const char* const PCM_EN[4] = {"1/4 WAVEFORM", "2/4 DUAL RINGS", "3/4 TRI-PANEL", "4/4 QUAD BARS"};
@@ -1890,7 +1922,7 @@ void setup() {
     applyTzFromConfig();
     // Apply persisted buzzer/DND settings immediately after NVS load
     gBuzzer.setVolume(gCfg.buzzer_volume);
-    gBuzzer.setClickEnabled(gCfg.buzzer_click);
+    gBuzzer.setClickEnabled(gCfg.buzzer_click && gCfg.buzzerEnabled(BZM_WHEEL_CLICK));
     gBuzzer.setMuted(gCfg.dnd_mute);
     gVfd.setBamLabMode(gCfg.bam_lab_mode);
     gVfd.setGrayMode(gCfg.grayMode != 0);
@@ -1934,7 +1966,7 @@ void setup() {
 
     Serial.println("[BOOT] 3/5 Tube FX hooks ready (legacy boot cold-start removed in #FW-38A)");
     gTubeFx.setSparkCallback([](uint8_t intensity) {
-        if (gCfg.bootSfxEn) gBuzzer.playArcPulse(intensity); // FW-03/FW-43: gated by user bootSfxEn
+        if (gCfg.bootSfxEn && gCfg.buzzerEnabled(BZM_TUBE_ARC)) gBuzzer.playArcPulse(intensity);
     });
     gTubeFx.setTickCallback([]() {
         gBuzzer.tick(millis());              // keep non-blocking arc one-shots terminating during waits
@@ -2208,11 +2240,7 @@ void setup() {
     AppClock::setShortEmpTrigger([](float strength) {
         gTubeFx.triggerShortEmp(millis(), strength); // #FW-44: restrained short EMP on real lightning bolt
     });
-    AppClock::setPcAutoDashCallback([]() {
-        if (gActiveAppId == AppId::CLOCK && gCfg.clockStyle != 2) {
-            gCfg.clockStyle = 2; // #FW-44: auto-jump to 3/3 desk dashboard once on PC monitor connect edge
-        }
-    });
+    AppClock::setPcAutoDashCallback(nullptr);
     gAppPcMon.beginNetwork();
     gAppAudio.beginNetwork();
     AppClock::setPcDashGetter([](uint32_t ms, bool& conn, uint8_t& cpu, uint8_t& gpu,
@@ -2233,11 +2261,12 @@ void setup() {
     gOffload.begin();
     Serial.printf("[BOOT] 5/5 Ready! IP=%s AP=%d HTTP=80\n", gSnap.ipStr, gSnap.apMode ? 1 : 0);
 
-    gBuzzer.playBootChord();             // FW-03: gentle boot chord (respects volume/DND)
+    if (gCfg.buzzerEnabled(BZM_BOOT_CHORD)) gBuzzer.playBootChord();
 
-    // FW-12: every boot starts on dial 0 (3-Layer Weather), independent of NVS
-    // clockStyle; OK cycles the 3 M3E dials at runtime, 12H/24H follows cfg.clock24h.
-    gCfg.clockStyle = 0;
+    {
+        const uint8_t maxClock = (gCfg.uiTheme == 0) ? 3 : 2;
+        if (gCfg.clockStyle > maxClock) gCfg.clockStyle = 0;
+    }
     gActiveAppId = AppId::CLOCK;
     gApps[static_cast<int>(gActiveAppId)]->onEnter(gSnap, gCfg);
     gVfd.invalidate();
@@ -2259,7 +2288,7 @@ void loop() {
 
     // 0. FW-03 non-blocking buzzer engine + live volume / click / DND sync
     gBuzzer.setVolume(gCfg.buzzer_volume);
-    gBuzzer.setClickEnabled(gCfg.buzzer_click);
+    gBuzzer.setClickEnabled(gCfg.buzzer_click && gCfg.buzzerEnabled(BZM_WHEEL_CLICK));
     gBuzzer.setMuted(gCfg.dnd_mute);
     gBuzzer.tick(nowMs);
     if (gVfd.bamLabMode() != gCfg.bam_lab_mode) gVfd.setBamLabMode(gCfg.bam_lab_mode);
@@ -2327,10 +2356,10 @@ void loop() {
                 nowMs = millis();               // FW-13 P1: refresh after blocking powerOn so 320ms flash window is real
                 gPopInfo.dismiss(nowMs);
                 switch (pit->melodyId) {
-                    case 1: gBuzzer.playAiDone(); break;
-                    case 2: gBuzzer.playPomodoroWin(); break;
-                    case 3: gBuzzer.playSitReminder(); break;
-                    default: gBuzzer.playMessage(); break;
+                    case 1: if (gCfg.buzzerEnabled(BZM_NOTIFY))   gBuzzer.playAiDone(); break;
+                    case 2: if (gCfg.buzzerEnabled(BZM_POMODORO)) gBuzzer.playPomodoroWin(); break;
+                    case 3: if (gCfg.buzzerEnabled(BZM_REMINDER)) gBuzzer.playSitReminder(); break;
+                    default: if (gCfg.buzzerEnabled(BZM_NOTIFY))  gBuzzer.playMessage(); break;
                 }
                 gInvertFlashStartMs = nowMs;
                 gInvertFlashUntilMs = nowMs + 320UL;
@@ -2390,7 +2419,7 @@ void loop() {
                 gLastRenderMs = 0;
             }
             gPopInfo.triggerAlert(sitBanner, nowMs, 9000UL);
-            gBuzzer.playSitReminder();
+            if (gCfg.buzzerEnabled(BZM_REMINDER)) gBuzzer.playSitReminder();
             Serial.printf("[SIT] %s\n", sitBanner);
         }
     }
@@ -2455,7 +2484,7 @@ void loop() {
     // 1.5 Background Pomodoro Timer Tick + SD Focus Ledger + Todo Reminder Engine
     if (gAppPomodoro.tickBackground(nowMs, gCfg)) {
         if (gAppPomodoro.consumePhaseDone()) {
-            gBuzzer.playPomodoroWin();     // FW-03: 8-bit victory melody on phase completion
+            if (gCfg.buzzerEnabled(BZM_POMODORO)) gBuzzer.playPomodoroWin();
         }
         const uint16_t doneMin = gAppPomodoro.consumeCompletedFocusMin();
         if (doneMin > 0) {
@@ -2540,7 +2569,7 @@ void loop() {
                                : 0;
         if (sagPhase != gLastSagPhase) {
             if (sagPhase == 1) {
-                gBuzzer.playThunderPulse();    // FW-03: lightning EMP thunder pulse
+                if (gCfg.buzzerEnabled(BZM_THUNDER)) gBuzzer.playThunderPulse();
                 gSagBaseBri = gVfd.brightness();
                 const uint16_t surge = (gSagBaseBri + 55 > 500) ? 500 : static_cast<uint16_t>(gSagBaseBri + 55);
                 gVfd.setBrightnessImmediate(surge);
@@ -2574,6 +2603,10 @@ void loop() {
     // 5. Render active app + Astra-Lite overlay + Todo alert flash + dirty-band differential blit
     if (gThemeSaveDueMs != 0 && static_cast<int32_t>(nowMs - gThemeSaveDueMs) >= 0) {
         gThemeSaveDueMs = 0;
+        saveSettings();
+    }
+    if (gClockStyleDirty && static_cast<int32_t>(nowMs - gClockStyleDirtyAtMs) >= 2000) {
+        gClockStyleDirty = false;
         saveSettings();
     }
     bool didRender = false;

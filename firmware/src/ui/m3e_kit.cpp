@@ -169,10 +169,39 @@ void M3eKit::heroPass(GfxCanvas& gfx, char ch, int x, int y, int h, int width,
     const float radius = t * 0.5f;
     const float fh = static_cast<float>(h);
     if (ch == ':') {
-        const float xc = x + width * 0.5f;
-        const float r = fmaxf(1.5f, t * 0.52f);
-        M3eKit::drawCircleFill(gfx, xc, y + fh * 0.32f, r, on);
-        M3eKit::drawCircleFill(gfx, xc, y + fh * 0.70f, r, on);
+        // #FW-46: exact integer-symmetric circular dots (topDot == bottomDot, H+V symmetric!)
+        const int icx = x + (width / 2);
+        const int iyTop = y + static_cast<int>(lroundf(fh * 0.30f));
+        const int iyBot = y + h - 1 - (iyTop - y);
+        auto drawSymDot = [&](int dcx, int dcy, bool small) {
+            if (small) {
+                // 4x4 strictly symmetric circle: rows 2,4,4,2 centered around [dcx-2..dcx+1, dcy-2..dcy+1]
+                for (int dy = 0; dy < 4; ++dy) {
+                    const int wRow = (dy == 0 || dy == 3) ? 2 : 4;
+                    const int rx0 = dcx - (wRow / 2);
+                    for (int dx = 0; dx < wRow; ++dx) {
+                        const int px = rx0 + dx;
+                        const int py = dcy - 2 + dy;
+                        if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H) gfx.setPixel(px, py, on);
+                    }
+                }
+            } else {
+                // 6x6 strictly symmetric circle: rows 2,4,6,6,4,2
+                static constexpr uint8_t W6[6] = {2, 4, 6, 6, 4, 2};
+                for (int dy = 0; dy < 6; ++dy) {
+                    const int wRow = W6[dy];
+                    const int rx0 = dcx - (wRow / 2);
+                    for (int dx = 0; dx < wRow; ++dx) {
+                        const int px = rx0 + dx;
+                        const int py = dcy - 3 + dy;
+                        if (px >= 0 && px < GfxCanvas::W && py >= 0 && py < GfxCanvas::H) gfx.setPixel(px, py, on);
+                    }
+                }
+            }
+        };
+        const bool isSmall = (h <= 32);
+        drawSymDot(icx, iyTop, isSmall);
+        drawSymDot(icx, iyBot, isSmall);
         return;
     }
     if (ch == '.') {
@@ -392,12 +421,12 @@ void M3eKit::drawScallop8(GfxCanvas& gfx, int cx, int cy, int radius, float rota
     const int ya = (cy - radius - 2 < 0) ? 0 : (cy - radius - 2);
     const int yb = (cy + radius + 2 >= GfxCanvas::H) ? (GfxCanvas::H - 1) : (cy + radius + 2);
     for (int y = ya; y <= yb; ++y) {
-        const float dy = y + 0.5f - cy;
+        const float dy = static_cast<float>(y - cy);
         for (int x = xa; x <= xb; ++x) {
-            const float dx = x + 0.5f - cx;
+            const float dx = static_cast<float>(x - cx);
             const float d = sqrtf(dx * dx + dy * dy);
             const float ang = atan2f(dy, dx);
-            const float lobe = fr * (0.80f + 0.20f * cosf(8.0f * (ang - rotationRad)));
+            const float lobe = fr * (0.87f + 0.13f * cosf(8.0f * (ang - rotationRad)));
             if (d <= lobe) gfx.setPixel(x, y, on);
         }
     }

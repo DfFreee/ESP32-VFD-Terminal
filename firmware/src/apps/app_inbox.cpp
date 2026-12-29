@@ -323,9 +323,9 @@ void AppInbox::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
     if (zh) snprintf(meta, sizeof(meta), "%u 条未读", static_cast<unsigned>(unread));
     else    snprintf(meta, sizeof(meta), "%u UNREAD", static_cast<unsigned>(unread));
     gfx.drawTextMixHalo(pillW + 9, 4, meta);
-    // right 8-lobe flower badge
-    M3eKit::drawCircleFill(gfx, 240, 8, 8.2f, false);
-    M3eKit::drawScallop8(gfx, 240, 8, 6.5f, 0.35f, true);
+    // right 8-lobe flower badge (odd-symmetric centered around (240,8))
+    M3eKit::drawCircleFill(gfx, 240.5f, 8.5f, 8.2f, false);
+    M3eKit::drawScallop8(gfx, 240, 8, 6, 0.0f, true);
     if (unread > 0) {
         char nb[4];
         snprintf(nb, sizeof(nb), "%u", static_cast<unsigned>(unread > 9 ? 9 : unread));

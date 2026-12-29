@@ -55,6 +55,7 @@ export interface DeviceStatus {
   autoTarget?: number;
   buzVol?: number;
   buzClick?: boolean;
+  buzzerMask?: number;
   dndMute?: boolean;
   sitMin?: number;
   radarSleep?: boolean;

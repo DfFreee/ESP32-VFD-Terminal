@@ -241,6 +241,8 @@ export function LayoutView({ status, deviceIp, onPostApi, onSendCmd }: LayoutVie
   const [wifiSsid, setWifiSsid] = useState('');
   const [wifiPass, setWifiPass] = useState('');
   const [wxCity, setWxCity] = useState('');
+  const [wxLat, setWxLat] = useState<number | null>(null);
+  const [wxLon, setWxLon] = useState<number | null>(null);
   const [wxSource, setWxSource] = useState<0 | 1>(1);
   const [qwHost, setQwHost] = useState('');
   const [qwKey, setQwKey] = useState('');
@@ -779,6 +781,63 @@ export function LayoutView({ status, deviceIp, onPostApi, onSendCmd }: LayoutVie
                   免打扰静音：{status?.dndMute ? '开' : '关'}
                 </button>
               </div>
+              <div className="pt-2 space-y-2 border-t border-[var(--border)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--text)]">蜂鸣器音效触发开关（9 项自定义）</span>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      className="studio-btn px-2 py-0.5 text-[10px]"
+                      onClick={() => void onPostApi('/api/settings', { buzzerMask: 0x1ff }, '已开启全部 9 项音效')}
+                    >
+                      全部开启
+                    </button>
+                    <button
+                      type="button"
+                      className="studio-btn px-2 py-0.5 text-[10px]"
+                      onClick={() => void onPostApi('/api/settings', { buzzerMask: 0x0e0 }, '已切换为仅留重要提醒')}
+                    >
+                      仅留重要提醒
+                    </button>
+                    <button
+                      type="button"
+                      className="studio-btn px-2 py-0.5 text-[10px]"
+                      onClick={() => void onPostApi('/api/settings', { buzzerMask: 0x001 }, '已静音其他音效（保留按键）')}
+                    >
+                      全静音(保留按键)
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    [0, '拨轮按键音'],
+                    [1, '开机旋律'],
+                    [2, '启辉电弧音'],
+                    [3, '雷暴闪电音效'],
+                    [4, '界面过渡音'],
+                    [5, '番茄完成音'],
+                    [6, '待办与久坐'],
+                    [7, '消息通知音'],
+                    [8, '音乐与小游戏'],
+                  ] as const).map(([bit, label]) => {
+                    const mask = typeof status?.buzzerMask === 'number' ? status.buzzerMask : 0x1ff;
+                    const enabled = (mask & (1 << bit)) !== 0;
+                    const nextMask = enabled ? (mask & ~(1 << bit)) : (mask | (1 << bit));
+                    return (
+                      <button
+                        key={bit}
+                        type="button"
+                        className={`studio-btn whitespace-nowrap px-2 py-1 text-[11px] ${enabled ? 'studio-btn-primary' : ''}`}
+                        onClick={() =>
+                          void onPostApi('/api/settings', { buzzerMask: nextMask }, `${label}已${enabled ? '关闭' : '开启'}`)
+                        }
+                      >
+                        {label}：{enabled ? '开' : '关'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-4 space-y-2.5">
@@ -1026,7 +1085,9 @@ export function LayoutView({ status, deviceIp, onPostApi, onSendCmd }: LayoutVie
                     type="button"
                     onClick={() => {
                       setWxCity(c.name);
-                      if (c.locId) setQwLocId(c.locId);
+                      setQwLocId(c.locId || '');
+                      setWxLat(Number.isFinite(c.lat) ? c.lat : null);
+                      setWxLon(Number.isFinite(c.lon) ? c.lon : null);
                       setCityResults([]);
                       setCityStatus({ ok: true, text: `已选中：${c.name}${c.adm2 ? `（${c.adm1} · ${c.adm2}）` : ''}${c.locId ? ` · ID:${c.locId}` : ''}` });
                     }}
@@ -1110,7 +1171,12 @@ export function LayoutView({ status, deviceIp, onPostApi, onSendCmd }: LayoutVie
                   if (qwHost.trim()) payload.qwHost = qwHost.trim();
                   if (qwKey.trim()) payload.qwKey = qwKey.trim();
                   if (qwLocId.trim()) payload.qwLocId = qwLocId.trim();
-                  void onPostApi('/api/settings', payload, '已写入网络 / 和风天气配置（如改 Wi-Fi 设备将自动重启）');
+                  else payload.qwLocId = '';
+                  if (wxLat !== null && wxLon !== null) {
+                    payload.lat = wxLat.toFixed(4);
+                    payload.lon = wxLon.toFixed(4);
+                  }
+                  void onPostApi('/api/settings', payload, '已写入网络 / 和风天气配置并立即刷新天气');
                 }}
               >
                 <Save className="h-3.5 w-3.5" /> 写入设备 NVS

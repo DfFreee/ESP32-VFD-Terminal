@@ -1161,7 +1161,7 @@ void AppAudio::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         // #FW-34 / #FW-36 2/3 PRECISION REEL (L1/L2 rings & spokes, L3 highlight & hub!)
         drawTopBar(topState);
         const int cx = 20, cy = 36, r = 15;
-        const float slowAng = vinylAngle_ * 0.45f;
+        const float slowAng = reelAngle_;
         if (g4) {
             gfx.drawCircleGray(cx, cy, r, GfxCanvas::GRAY_2);
             gfx.drawCircleGray(cx, cy, r - 2, GfxCanvas::GRAY_1);
@@ -1255,7 +1255,7 @@ void AppAudio::renderLoneTrail(GfxCanvas& gfx, const SensorSnapshot& snap,
         drawLabMeter(33, "R", vuR_, vuPeakR_);
 
         // #FW-30 [修-08]: twin reels BOTH rotate clockwise at graceful ~0.8 rad/s
-        const float slowReel = vinylAngle_ * 0.55f;
+        const float slowReel = deckReelAngle_;
         for (int rr = 0; rr < 2; ++rr) {
             const int rcx = 14 + rr * 22, rcy = 52;
             if (g4) {
@@ -1424,6 +1424,10 @@ void AppAudio::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSe
     if (vinylSpinning) {
         vinylAngle_ += dt * 1.45f; // smooth ~14 RPM visual rotation
         if (vinylAngle_ > 6.283185f) vinylAngle_ -= 6.283185f;
+        reelAngle_ += dt * 0.65f;
+        while (reelAngle_ >= 6.2831853f) reelAngle_ -= 6.2831853f;
+        deckReelAngle_ += dt * 0.80f;
+        while (deckReelAngle_ >= 6.2831853f) deckReelAngle_ -= 6.2831853f;
     }
     const float armTarget = vinylSpinning ? 1.0f : 0.0f;
     tonearmLerp_ += (armTarget - tonearmLerp_) * constrain(dt * 8.0f, 0.0f, 1.0f);

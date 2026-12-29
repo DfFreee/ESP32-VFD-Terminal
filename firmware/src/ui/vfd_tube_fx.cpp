@@ -1093,16 +1093,17 @@ void VfdTubeFx::triggerEmpPulse(uint32_t nowMs, float strength, bool allowTubeDr
     if (strength > empEnergy_) empEnergy_ = strength;
     empLastTickMs_ = nowMs;
     empFrameTick_ = nowMs / 16UL;
+    empAllowDrop_ = allowTubeDrop;
     empRng_ ^= (nowMs * 2654435761UL) | 1UL;
     if (allowTubeDrop) {
         empDropTube_ = static_cast<int8_t>(fxXorShift(empRng_) & 3u);
         empDropFrames_ = 2;
         emitSpark(static_cast<uint8_t>(constrain(static_cast<int>(strength * 230.0f), 60, 240)));
     } else {
-        // #FW-44: restrained short lightning EMP — subtle scanline tear & sparks, NO dropped clock digits!
+        // #FW-46: thunderstorm lightning uses per-digit non-destructive neon FX in AppClock;
+        // never wipe 1/4 of the screen or spray snow onto empty sky!
         empDropTube_ = -1;
         empDropFrames_ = 0;
-        emitSpark(static_cast<uint8_t>(constrain(static_cast<int>(strength * 150.0f), 50, 180)));
     }
 }
 
@@ -1120,7 +1121,7 @@ void VfdTubeFx::applyEmpIfActive(GfxCanvas& gfx, uint32_t nowMs) {
         if (empEnergy_ < 0.01f) empEnergy_ = 0.0f;
         if (empDropFrames_ > 0) {
             empDropFrames_--;
-        } else if (empEnergy_ > 0.05f && ((fxXorShift(empRng_) & 0xFFu) < static_cast<uint32_t>(empEnergy_ * 56.0f))) {
+        } else if (empAllowDrop_ && empEnergy_ > 0.05f && ((fxXorShift(empRng_) & 0xFFu) < static_cast<uint32_t>(empEnergy_ * 56.0f))) {
             empDropTube_ = static_cast<int8_t>(fxXorShift(empRng_) & 3u);
             empDropFrames_ = 1 + static_cast<uint8_t>(fxXorShift(empRng_) & 1u);
             emitSpark(static_cast<uint8_t>(constrain(static_cast<int>(empEnergy_ * 200.0f), 60, 240)));
@@ -1128,7 +1129,7 @@ void VfdTubeFx::applyEmpIfActive(GfxCanvas& gfx, uint32_t nowMs) {
             empDropTube_ = -1;
         }
     }
-    if (empEnergy_ >= 0.04f) {
+    if (empAllowDrop_ && empEnergy_ >= 0.04f) {
         renderGrayEmpOverlay(gfx, empEnergy_, (empDropFrames_ > 0) ? empDropTube_ : -1, empFrameTick_);
     }
 }

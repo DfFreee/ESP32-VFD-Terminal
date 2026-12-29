@@ -171,22 +171,23 @@ void AppMusicBox::onExit() {
     playing_ = false;
 }
 
-bool AppMusicBox::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings&) {
+bool AppMusicBox::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings& cfg) {
+    const bool allowGameSfx = cfg.buzzerEnabled(BZM_LAB_GAME);
     if (ev == WheelEvent::LEFT || ev == WheelEvent::LEFT_LONG) {
         tuneIdx_ = static_cast<uint8_t>((tuneIdx_ + Buzzer::BOX_TUNE_COUNT - 1) % Buzzer::BOX_TUNE_COUNT);
-        if (playing_) { buzzer_.stop(); buzzer_.playBoxTune(tuneIdx_); startedMs_ = millis(); }
+        if (playing_ && allowGameSfx) { buzzer_.stop(); buzzer_.playBoxTune(tuneIdx_); startedMs_ = millis(); }
         return true;
     }
     if (ev == WheelEvent::RIGHT || ev == WheelEvent::RIGHT_LONG) {
         tuneIdx_ = static_cast<uint8_t>((tuneIdx_ + 1) % Buzzer::BOX_TUNE_COUNT);
-        if (playing_) { buzzer_.stop(); buzzer_.playBoxTune(tuneIdx_); startedMs_ = millis(); }
+        if (playing_ && allowGameSfx) { buzzer_.stop(); buzzer_.playBoxTune(tuneIdx_); startedMs_ = millis(); }
         return true;
     }
     if (ev == WheelEvent::OK_SHORT) {
         if (playing_ && buzzer_.isBoxTunePlaying()) {
             buzzer_.stop();
             playing_ = false;
-        } else {
+        } else if (allowGameSfx) {
             buzzer_.playBoxTune(tuneIdx_);
             playing_ = buzzer_.isBoxTunePlaying();
             startedMs_ = millis();
