@@ -1,7 +1,7 @@
 #include "net/usb_bridge.h"
 #include "net/ws_mirror.h"
 #include "net/ext_canvas.h"
-#include <esp_heap_caps.h>
+#include "utils/psram_alloc.h"
 #include <string.h>
 
 static constexpr char FW_BRIDGE_VER[] = "V4.0-FW28";
@@ -21,8 +21,7 @@ uint8_t UsbBridge::crc8Maxim(const uint8_t* data, size_t len, uint8_t init) {
 void UsbBridge::begin() {
     if (started_) return;
     if (!rxPayload_) {
-        rxPayload_ = static_cast<uint8_t*>(heap_caps_malloc(MAX_RX_PAYLOAD, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!rxPayload_) rxPayload_ = static_cast<uint8_t*>(malloc(MAX_RX_PAYLOAD));
+        rxPayload_ = static_cast<uint8_t*>(allocPsramOrDram(MAX_RX_PAYLOAD));
     }
 #if ARDUINO_USB_MODE == 1 && ARDUINO_USB_CDC_ON_BOOT == 1
     // Expand HWCDC TX ring buffer (default 256B!) so a full 3.4KB STATUS_JSON or 2KB VM_FRAME

@@ -47,7 +47,6 @@ private:
     void renderOverviewCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs);
     void renderMediaCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs);
     void renderWeather7dCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg);
-    void renderFocus7dCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg);
     // FW-05 Card 4: 4-slot crawler/custom info card (CustomCardStore, LittleFS)
     void renderCustomCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs);
     void renderTodoListCard(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs);
@@ -56,8 +55,6 @@ private:
     void drawPageDots(GfxCanvas& gfx, uint8_t activeCard);
     uint32_t m3eNowMs_ = 0; // FW-33: render timestamp for M3E 6-dot Worm liquid animation
     static void drawTieredWxIcon(GfxCanvas& gfx, int cx, int y0, uint8_t wmo);
-    static void drawMusicNoteIcon(GfxCanvas& gfx, int x, int y, bool on);
-    static void drawTransportIcon(GfxCanvas& gfx, int cx, int cy, uint8_t kind, bool playing, bool on);
 
     SdDataStore& store_;
     const AppPomodoro& pomo_;
@@ -75,21 +72,6 @@ uint8_t  todoSel_ = 0;        // FW-05 card 5 selected todo row (0..3)
     int8_t   btnFlashIdx_ = -1;    // 0=Prev, 1=Play/Pause, 2=Next
     uint32_t btnFlashUntilMs_ = 0;
     bool     lastMediaCmdOk_ = false;
-    uint32_t marqueeStartMs_ = 0;
-    uint32_t marqueeKeyHash_ = 0;
-    bool     needsMarquee_ = false;
-
-    // V3.8.30-R4 (NVS v14): zero-heap analytically integrated critically damped
-    //   composite comfort-score (0..100) needle (unconditionally stable for ANY dt)
-    float    comfortGaugePos_ = 50.0f;
-    float    comfortGaugeVel_ = 0.0f;
-    bool     comfortGaugePrimed_ = false;
-    bool     comfortGaugeSettled_ = true;
-    uint32_t comfortGaugeLastMs_ = 0;
-    // FW-17B Lone dossier index-ear 180ms highlight underline slide
-    float earSlideFromPx_ = 0.0f;
-    float earSlideToPx_ = 0.0f;
-    float earSlidePos_ = 0.0f;
     uint32_t earSlideStartMs_ = 0;
     uint8_t earLastCard_ = 255;
     uint32_t wipeStartMs_ = 0;     // FW-19 100ms Bayer erase on card change
@@ -108,17 +90,4 @@ uint8_t  todoSel_ = 0;        // FW-05 card 5 selected todo row (0..3)
     uint32_t envRollStartMs_ = 0;
     int8_t   envRollDir_ = 1;
     bool     envRollPrimed_ = false;
-    float    envSliderPos_ = 15.0f;
-    float    envSliderFrom_ = 15.0f;
-    float    envSliderTo_ = 15.0f;
-    uint32_t envSliderStartMs_ = 0;
-    bool     envSliderPrimed_ = false;
-    float    envHumPos_ = 8.0f;
-    float    envHumFrom_ = 8.0f;
-    float    envHumTo_ = 8.0f;
-    uint32_t envHumStartMs_ = 0;
-    bool     envHumPrimed_ = false;
-    AstraEase todoSelY_{};
-    uint32_t todoSelLastMs_ = 0;
-    bool     todoSelPrimed_ = false;
 };

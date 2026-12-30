@@ -12,8 +12,7 @@ use tauri::{AppHandle, Emitter, State};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::http_util::CREATE_NO_WINDOW;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +49,24 @@ pub struct FlashProgressEvent {
 }
 
 static FLASH_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// RAII guard that guarantees `FLASH_BUSY` is released on every exit or panic path.
+struct FlashBusyGuard;
+
+impl FlashBusyGuard {
+    fn try_acquire(msg: &str) -> Result<Self, String> {
+        if FLASH_BUSY.swap(true, Ordering::SeqCst) {
+            return Err(msg.to_string());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for FlashBusyGuard {
+    fn drop(&mut self) {
+        FLASH_BUSY.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Minimal dependency-free SHA-256 returning uppercase 16-hex-char prefix (matches PowerShell SHA16).
 pub fn sha256_prefix16(data: &[u8]) -> String {
@@ -480,29 +497,18 @@ pub fn flash_start_usb(
     app: AppHandle,
     usb_mgr: State<'_, Arc<UsbManager>>,
 ) -> Result<(), String> {
-    if FLASH_BUSY.swap(true, Ordering::SeqCst) {
-        return Err("当前已有烧录任务正在进行，请等待完成".to_string());
-    }
+    let guard = FlashBusyGuard::try_acquire("当前已有烧录任务正在进行，请等待完成")?;
     let Some(flasher_dir) = resolve_flasher_dir() else {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         return Err("未找到 esptool.exe，请检查 resources/flasher 目录".to_string());
     };
     let esptool = flasher_dir.join("esptool.exe");
-    let data = match fs::read(&file_path) {
-        Ok(d) => d,
-        Err(e) => {
-            FLASH_BUSY.store(false, Ordering::SeqCst);
-            return Err(format!("无法读取固件文件: {e}"));
-        }
-    };
+    let data = fs::read(&file_path).map_err(|e| format!("无法读取固件文件: {e}"))?;
     let info = inspect_bin_bytes(&data);
     if !info.valid {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         return Err(info.note);
     }
     let do_erase = mode == "erase_all";
     if do_erase && info.kind != "full" {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         return Err("纯应用镜像 firmware.bin 不含引导与分区表，禁止搭配整片擦除！".to_string());
     }
 
@@ -511,6 +517,7 @@ pub fn flash_start_usb(
     emit_prog(&app, "preparing", 2, "已自动释放串口句柄，准备启动 esptool...", Some(format!("TARGET={port} MODE={mode} KIND={}", info.kind)));
 
     thread::spawn(move || {
+        let _guard = guard;
         let res = (|| -> Result<(), String> {
             thread::sleep(std::time::Duration::from_millis(250));
             let base = vec![
@@ -614,7 +621,6 @@ pub fn flash_start_usb(
             Ok(())
         })();
 
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         match res {
             Ok(()) => emit_prog(&app, "done", 100, "烧录成功并已硬件复位！", Some("FLASH_DONE_OK".into())),
             Err(e) => emit_prog(&app, "error", 0, &e, Some(format!("FLASH_ERR: {e}"))),
@@ -707,41 +713,27 @@ pub fn plugin_flash_ota1_usb(
     app: AppHandle,
     usb: State<'_, Arc<UsbManager>>,
 ) -> Result<(), String> {
-    if FLASH_BUSY.swap(true, Ordering::SeqCst) {
-        return Err("正在烧录中，请等待当前任务完成".into());
-    }
+    let guard = FlashBusyGuard::try_acquire("正在烧录中，请等待当前任务完成")?;
     let port = port.trim().to_string();
     let path_buf = PathBuf::from(path.trim());
-    let meta_len = match fs::metadata(&path_buf) {
-        Ok(m) => m.len(),
-        Err(e) => {
-            FLASH_BUSY.store(false, Ordering::SeqCst);
-            return Err(format!("读取插件文件元数据失败: {e}"));
-        }
-    };
+    let meta_len = fs::metadata(&path_buf)
+        .map_err(|e| format!("读取插件文件元数据失败: {e}"))?
+        .len();
     if meta_len == 0 || meta_len > 0x400000 {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         return Err("非法插件镜像大小（必须大于 0 且不超过 4 MB）".into());
     }
-    let data = match fs::read(&path_buf) {
-        Ok(d) => d,
-        Err(e) => {
-            FLASH_BUSY.store(false, Ordering::SeqCst);
-            return Err(format!("读取插件文件失败: {e}"));
-        }
-    };
+    let data = fs::read(&path_buf).map_err(|e| format!("读取插件文件失败: {e}"))?;
     if data.is_empty() || data.len() > 0x400000 || data[0] != 0xE9 {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         return Err("非法插件镜像（必须以 0xE9 开头且不超过 4 MB）".into());
     }
     let Some(flasher_dir) = resolve_flasher_dir() else {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         return Err("未找到 esptool.exe，请检查 resources/flasher 目录".into());
     };
     let esptool = flasher_dir.join("esptool.exe");
     usb.disconnect();
 
     thread::spawn(move || {
+        let _guard = guard;
         thread::sleep(std::time::Duration::from_millis(250));
         emit_prog(&app, "preparing", 4, "正在写入 ota_1 独立插件槽 (0x410000)，绝不动主固件与 NVS...", None);
         let args = vec![
@@ -755,7 +747,6 @@ pub fn plugin_flash_ota1_usb(
             path_buf.to_string_lossy().to_string(),
         ];
         let res = run_esptool_stream(&esptool, &args, &app, "writing", 10, 98);
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         match res {
             Ok(()) => emit_prog(&app, "done", 100, "插件已写入 ota_1 (0x410000) 并重启回到主固件！", Some("PLUGIN_OTA1_OK".into())),
             Err(e) => emit_prog(&app, "error", 0, &e, Some(format!("PLUGIN_OTA1_ERR: {e}"))),
@@ -771,11 +762,8 @@ pub fn plugin_recover_boot_app0(
     app: AppHandle,
     usb: State<'_, Arc<UsbManager>>,
 ) -> Result<(), String> {
-    if FLASH_BUSY.swap(true, Ordering::SeqCst) {
-        return Err("正在烧录中，请等待当前任务完成".into());
-    }
+    let guard = FlashBusyGuard::try_acquire("正在烧录中，请等待当前任务完成")?;
     let Some(flasher_dir) = resolve_flasher_dir() else {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         return Err("未找到 esptool.exe，请检查 resources/flasher 目录".into());
     };
     let esptool = flasher_dir.join("esptool.exe");
@@ -787,14 +775,12 @@ pub fn plugin_recover_boot_app0(
         }
     }
     let tmp_path = std::env::temp_dir().join("gp1247_recover_boot_app0.bin");
-    if let Err(e) = fs::write(&tmp_path, &boot_app0) {
-        FLASH_BUSY.store(false, Ordering::SeqCst);
-        return Err(format!("创建恢复文件失败: {e}"));
-    }
+    fs::write(&tmp_path, &boot_app0).map_err(|e| format!("创建恢复文件失败: {e}"))?;
     usb.disconnect();
     let port = port.trim().to_string();
 
     thread::spawn(move || {
+        let _guard = guard;
         thread::sleep(std::time::Duration::from_millis(250));
         emit_prog(&app, "preparing", 10, "正在执行 1 秒救砖：仅写 8KB 0xE000 boot_app0.bin...", None);
         let args = vec![
@@ -809,7 +795,6 @@ pub fn plugin_recover_boot_app0(
         ];
         let res = run_esptool_stream(&esptool, &args, &app, "writing", 20, 98);
         let _ = fs::remove_file(&tmp_path);
-        FLASH_BUSY.store(false, Ordering::SeqCst);
         match res {
             Ok(()) => emit_prog(&app, "done", 100, "已恢复主固件引导 (app0)，设备正在重启！", Some("RECOVER_APP0_OK".into())),
             Err(e) => emit_prog(&app, "error", 0, &e, Some(format!("RECOVER_APP0_ERR: {e}"))),

@@ -1,5 +1,4 @@
 use chrono::{Local, NaiveDate};
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -183,6 +182,28 @@ pub fn compute_countdown(event_title: &str, target_date_str: &str, today: NaiveD
     Ok((title, val, target.format("%Y-%m-%d").to_string()))
 }
 
+fn read_disk_free_gb(drive: char, sub: &str) -> (String, String, String) {
+    let title = format!("{drive} 盘剩余");
+    #[cfg(windows)]
+    {
+        let script = format!("[math]::Round((Get-PSDrive {drive}).Free/1GB,1)");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .creation_flags(crate::http_util::CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let v = if out.is_empty() { "-- GB".into() } else { format!("{out} GB") };
+        (title, v, sub.into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = sub;
+        (title, "-- GB".into(), "N/A".into())
+    }
+}
+
 fn read_pc_metric(metric_key: &str) -> (String, String, String) {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let json_path = PathBuf::from(&local).join("VFD_Terminal").join("sensors.json");
@@ -204,52 +225,14 @@ fn read_pc_metric(metric_key: &str) -> (String, String, String) {
             let t = data.get("gpu_temp").and_then(|v| v.as_f64()).unwrap_or(0.0);
             ("GPU 温度".into(), if t > 1.0 { format!("{t:.1} C") } else { "-- C".into() }, "NVIDIA 真值".into())
         }
-        "disk_c" => {
-            #[cfg(windows)]
-            {
-                let out = std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", "[math]::Round((Get-PSDrive C).Free/1GB,1)"])
-                    .creation_flags(0x08000000)
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .unwrap_or_default();
-                let v = if out.is_empty() { "-- GB".into() } else { format!("{out} GB") };
-                ("C 盘剩余".into(), v, "系统盘空间".into())
-            }
-            #[cfg(not(windows))]
-            {
-                ("C 盘剩余".into(), "-- GB".into(), "N/A".into())
-            }
-        }
-        "disk_d" => {
-            #[cfg(windows)]
-            {
-                let out = std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", "[math]::Round((Get-PSDrive D).Free/1GB,1)"])
-                    .creation_flags(0x08000000)
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                    .unwrap_or_default();
-                let v = if out.is_empty() { "-- GB".into() } else { format!("{out} GB") };
-                ("D 盘剩余".into(), v, "数据盘空间".into())
-            }
-            #[cfg(not(windows))]
-            {
-                ("D 盘剩余".into(), "-- GB".into(), "N/A".into())
-            }
-        }
+        "disk_c" => read_disk_free_gb('C', "系统盘空间"),
+        "disk_d" => read_disk_free_gb('D', "数据盘空间"),
         _ => ("本机指标".into(), "--".into(), metric_key.to_string()),
     }
 }
 
 pub async fn evaluate_card_template(cfg: &CardTemplateConfig) -> Result<(String, String, String, String), String> {
-    let client = Client::builder()
-        .timeout(Duration::from_secs(6))
-        .user_agent("GP1247AI-Studio/1.0")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = crate::http_util::shared_http_client();
 
     match cfg.kind.as_str() {
         "manual" => Ok((cfg.title.clone(), cfg.value.clone(), cfg.sub.clone(), "手动内容".into())),
@@ -653,12 +636,9 @@ pub async fn run_local_plugin_manifest(
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err("URL 必须以 http:// 或 https:// 开头".into());
             }
-            let client = Client::builder()
-                .timeout(Duration::from_secs(7))
-                .user_agent("GP1247AI-Studio/1.2")
-                .build()
-                .map_err(|e| e.to_string())?;
-            let mut req = client.get(url);
+            let mut req = crate::http_util::shared_http_client()
+                .get(url)
+                .timeout(Duration::from_secs(7));
             for (k, v) in &m.headers {
                 req = req.header(k.as_str(), v.as_str());
             }
@@ -726,7 +706,7 @@ pub async fn run_local_plugin_manifest(
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
                 #[cfg(windows)]
-                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                cmd.creation_flags(crate::http_util::CREATE_NO_WINDOW);
                 let mut child = cmd.spawn().map_err(|e| format!("启动脚本失败: {e}"))?;
                 // Drain stdout/stderr concurrently with 64KB cap to prevent Windows 4KB pipe deadlocks
                 let stdout_pipe = child.stdout.take();

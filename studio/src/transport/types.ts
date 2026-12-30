@@ -6,17 +6,6 @@ export type ConnectionState =
   | 'connected'
   | 'error';
 
-export type VfdKeyCmd =
-  | 'left'
-  | 'right'
-  | 'ok'
-  | 'double'
-  | 'longok'
-  | 'longleft'
-  | 'longright';
-
-export type VfdSw2Cmd = 'single' | 'double' | 'long';
-
 export interface SummaryCardItem {
   slot: number;
   title: string;
@@ -32,6 +21,12 @@ export interface TodoItem {
   time?: string;
   done: boolean;
   rep?: boolean;
+}
+
+export interface ClipMetaItem {
+  path: string;
+  size: number;
+  v2: boolean;
 }
 
 export interface DeviceStatus {
@@ -79,6 +74,9 @@ export interface DeviceStatus {
   cards?: SummaryCardItem[];
   pageOrder?: number[];
   ahtOk?: boolean;
+  ahtAutoComp?: number;
+  ahtTempOff?: number;
+  ahtRhOff?: number;
   temp?: number;
   rh?: number;
   rtcOk?: boolean;
@@ -104,8 +102,11 @@ export interface DeviceStatus {
   sdTotalKB?: number;
   sdFont?: boolean;
   sdFontGlyphs?: number;
+  lfsFreeBytes?: number;
+  lfsTotalBytes?: number;
   todos?: TodoItem[];
   clips?: string[];
+  clipMeta?: ClipMetaItem[];
   ssid?: string;
   rssi?: number;
   otaArmed?: boolean;

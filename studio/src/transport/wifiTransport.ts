@@ -1,5 +1,7 @@
 import { VmStreamDecoder } from './codec.ts';
 import { isTauri, tauriInvoke } from './tauriEnv.ts';
+import { vfdHttpRequest } from './vfdHttp.ts';
+import { bytesToBase64 } from '../lib/format.ts';
 import type {
   DeviceStatus,
   DeviceTransport,
@@ -8,16 +10,6 @@ import type {
   StateListener,
   TransportStateInfo,
 } from './types';
-
-function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  const chunk = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
 
 function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -399,23 +391,9 @@ export class WifiTransport implements DeviceTransport {
   }
 
   async fetchStatus(): Promise<DeviceStatus> {
-    if (isTauri()) {
-      const res = await tauriInvoke<{ status: number; ok: boolean; body: string }>('vfd_http_request', {
-        target: this.host,
-        path: '/api/status',
-        method: 'GET',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return JSON.parse(res.body) as DeviceStatus;
-    }
-    const res = await fetch(`${this.apiBase()}/api/status`, {
-      cache: 'no-store',
-      headers: { 'X-VFD-Target': this.host },
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return (await res.json()) as DeviceStatus;
+    const res = await vfdHttpRequest(this.host, '/api/status', { method: 'GET' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return JSON.parse(res.body) as DeviceStatus;
   }
 
   async postApi(path: string, params: Record<string, string | number | boolean>): Promise<string> {
@@ -423,29 +401,13 @@ export class WifiTransport implements DeviceTransport {
     for (const [k, v] of Object.entries(params)) {
       body.set(k, String(v));
     }
-    if (isTauri()) {
-      const res = await tauriInvoke<{ status: number; ok: boolean; body: string }>('vfd_http_request', {
-        target: this.host,
-        path,
-        method: 'POST',
-        body: body.toString(),
-        contentType: 'application/x-www-form-urlencoded',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.body;
-    }
-    const res = await fetch(`${this.apiBase()}${path}`, {
+    const res = await vfdHttpRequest(this.host, path, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'X-VFD-Target': this.host,
-      },
       body: body.toString(),
+      contentType: 'application/x-www-form-urlencoded',
     });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.body;
   }
 
   async uploadFile(
@@ -463,7 +425,7 @@ export class WifiTransport implements DeviceTransport {
         path,
         fieldName,
         fileName: file.name,
-        bytesB64: arrayBufferToBase64(buf),
+        bytesB64: bytesToBase64(buf),
       });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}: ${res.body || 'Upload failed'}`);

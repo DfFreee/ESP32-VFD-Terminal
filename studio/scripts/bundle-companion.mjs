@@ -42,5 +42,9 @@ if (fs.existsSync(watchers)) {
     filter: (src) => !src.includes('__pycache__'),
   });
 }
+const fonts = path.join(srcComp, 'fonts');
+if (fs.existsSync(fonts)) {
+  fs.cpSync(fonts, path.join(dstComp, 'fonts'), { recursive: true });
+}
 
 console.log(`BUNDLE_OK=${outDir}`);

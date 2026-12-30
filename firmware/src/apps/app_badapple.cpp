@@ -1,44 +1,103 @@
 #include "apps/app_badapple.h"
+#include "utils/psram_alloc.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(ESP32)
-#include <esp_heap_caps.h>
-#endif
 
 namespace {
 static uint8_t* allocVfdvPsram(size_t bytes) {
-#if defined(ESP32)
-    uint8_t* p = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (p) return p;
-#endif
-    return static_cast<uint8_t*>(malloc(bytes));
+    return static_cast<uint8_t*>(allocPsramOrDram(bytes));
+}
+
+static void fmtByteSizeShort(uint32_t bytes, char* out, size_t cap) {
+    if (bytes >= 1024UL * 1024UL) {
+        snprintf(out, cap, "%.1fM", static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else if (bytes >= 1024UL) {
+        snprintf(out, cap, "%luK", static_cast<unsigned long>((bytes + 512UL) / 1024UL));
+    } else {
+        snprintf(out, cap, "%luB", static_cast<unsigned long>(bytes));
+    }
 }
 } // namespace
 
 bool AppBadApple::ensureBuffers() {
     if (!curFb_) curFb_ = allocVfdvPsram(VFDV_GRAY_FB_BYTES);
     if (!pktBuf_) pktBuf_ = allocVfdvPsram(VFDV_PKT_BUF_BYTES);
-    if (!curFb_ || !pktBuf_) return false;
-    return true;
+    return curFb_ && pktBuf_;
+}
+
+void AppBadApple::notifyToast(const char* msg, uint16_t ms) const {
+    if (onToast_ && msg && msg[0]) {
+        onToast_(msg, ms);
+    }
+}
+
+String AppBadApple::clipShortName(const String& path) {
+    int slash = path.lastIndexOf('/');
+    String name = (slash >= 0) ? path.substring(slash + 1) : path;
+    if (name.endsWith(".vfdv")) name = name.substring(0, name.length() - 5);
+    return name;
+}
+
+void AppBadApple::refreshLibrary() {
+    clipEntries_.clear();
+    if (sd_.isMounted()) {
+        lfsTotalBytes_ = static_cast<uint32_t>(LittleFS.totalBytes());
+        const uint32_t used = static_cast<uint32_t>(LittleFS.usedBytes());
+        lfsFreeBytes_ = (lfsTotalBytes_ > used) ? (lfsTotalBytes_ - used) : 0;
+
+        const std::vector<String> files = sd_.listVideoFiles();
+        for (const auto& p : files) {
+            ClipEntry e;
+            e.path = p;
+            File f = LittleFS.open(p.c_str(), FILE_READ);
+            if (f) {
+                e.sizeBytes = static_cast<uint32_t>(f.size());
+                VfdvHeader h{};
+                if (f.read(reinterpret_cast<uint8_t*>(&h), sizeof(h)) == sizeof(h) &&
+                    memcmp(h.magic, "VFDV", 4) == 0 && h.version == 2 &&
+                    (h.flags & VFDV_FLAG_GRAY4) != 0) {
+                    e.isV2Gray4 = true;
+                }
+                f.close();
+            }
+            clipEntries_.push_back(e);
+        }
+    } else {
+        lfsTotalBytes_ = 0;
+        lfsFreeBytes_ = 0;
+    }
+
+    const int maxIdx = static_cast<int>(clipEntries_.size()); // index N = <- BACK
+    if (listIdx_ > maxIdx) listIdx_ = maxIdx;
+    if (listIdx_ < 0) listIdx_ = 0;
+    if (listIdx_ < listScroll_) listScroll_ = listIdx_;
+    if (listIdx_ >= listScroll_ + 4) listScroll_ = listIdx_ - 3;
+    if (listScroll_ < 0) listScroll_ = 0;
 }
 
 void AppBadApple::onEnter(const SensorSnapshot&, const DeviceSettings& cfg) {
     paused_ = false;
-    osdUntilMs_ = millis() + 1800;
+    actionIdx_ = 0;
+    confirmIdx_ = 0;
+    refreshLibrary();
 
-    playlist_ = sd_.listVideoFiles();
-    if (cfg.videoFile[0] && sd_.isMounted() && LittleFS.exists(cfg.videoFile)) {
-        if (openClip(cfg.videoFile)) return;
+    // Sync selection cursor to cfg.videoFile if present
+    if (cfg.videoFile[0]) {
+        for (size_t i = 0; i < clipEntries_.size(); ++i) {
+            if (clipEntries_[i].path.equals(cfg.videoFile)) {
+                listIdx_ = static_cast<int>(i);
+                break;
+            }
+        }
     }
-    if (!playlist_.empty()) {
-        playlistIdx_ = 0;
-        openClip(playlist_[0].c_str());
-    } else {
-        fileOpen_ = false;
-        activePath_ = "";
-    }
+    if (listIdx_ < listScroll_) listScroll_ = listIdx_;
+    if (listIdx_ >= listScroll_ + 4) listScroll_ = listIdx_ - 3;
+
+    // v1.2.3: enter straight into the video library list submenu (when clips exist)
+    uiMode_ = UiMode::LIST;
+    osdUntilMs_ = millis() + 1800;
 }
 
 void AppBadApple::onExit() {
@@ -48,6 +107,40 @@ void AppBadApple::onExit() {
     }
 }
 
+void AppBadApple::closeIfActive(const char* path) {
+    if (!path || !*path) return;
+    if (fileOpen_ && activePath_.equals(path)) {
+        file_.close();
+        fileOpen_ = false;
+        activePath_ = "";
+        if (uiMode_ == UiMode::PLAYING) uiMode_ = UiMode::LIST;
+    }
+}
+
+bool AppBadApple::handleBack() {
+    if (clipEntries_.empty() && !fileOpen_) return false;
+    if (uiMode_ == UiMode::CONFIRM_DEL) {
+        uiMode_ = UiMode::ACTION;
+        return true;
+    }
+    if (uiMode_ == UiMode::ACTION) {
+        uiMode_ = UiMode::LIST;
+        return true;
+    }
+    if (uiMode_ == UiMode::PLAYING) {
+        if (fileOpen_) {
+            file_.close();
+            fileOpen_ = false;
+        }
+        paused_ = false;
+        uiMode_ = UiMode::LIST;
+        refreshLibrary();
+        return true;
+    }
+    // Already in LIST -> let caller return to CLOCK
+    return false;
+}
+
 bool AppBadApple::openClip(const char* path) {
     if (fileOpen_) {
         file_.close();
@@ -55,7 +148,6 @@ bool AppBadApple::openClip(const char* path) {
     }
     if (!sd_.isMounted() || !path || !*path) return false;
     if (!ensureBuffers()) return false;
-    // P0-1 defense-in-depth: strictly restrict SD reads to /video/<name>.vfdv (no traversal)
     const size_t plen = strlen(path);
     if (plen < 13 || plen >= 64 || strncmp(path, "/video/", 7) != 0 ||
         strcmp(path + plen - 5, ".vfdv") != 0 || strstr(path, "..") != nullptr ||
@@ -110,6 +202,27 @@ void AppBadApple::togglePause() {
     osdUntilMs_ = millis() + 1800;
 }
 
+void AppBadApple::deleteSelectedClip(DeviceSettings& cfg) {
+    if (listIdx_ < 0 || listIdx_ >= static_cast<int>(clipEntries_.size())) {
+        uiMode_ = UiMode::LIST;
+        return;
+    }
+    const String target = clipEntries_[static_cast<size_t>(listIdx_)].path;
+    closeIfActive(target.c_str());
+    const bool ok = sd_.isMounted() && LittleFS.remove(target.c_str());
+    if (ok && cfg.videoFile[0] && target.equals(cfg.videoFile)) {
+        cfg.videoFile[0] = '\0';
+    }
+    if (onClipsChanged_) onClipsChanged_();
+    refreshLibrary();
+    uiMode_ = UiMode::LIST;
+    if (ok) {
+        notifyToast(cfg.language == 1 ? "已删除" : "DELETED", 1100);
+    } else {
+        notifyToast(cfg.language == 1 ? "删除失败" : "DEL FAILED", 1100);
+    }
+}
+
 bool AppBadApple::unpackPackBits(const uint8_t* src, size_t srcLen, uint8_t* dst, size_t dstLen, bool xorMode) {
     size_t si = 0;
     size_t di = 0;
@@ -131,7 +244,7 @@ bool AppBadApple::unpackPackBits(const uint8_t* src, size_t srcLen, uint8_t* dst
             const uint8_t val = src[si++];
             if (xorMode) {
                 if (val == 0) {
-                    di += cnt; // Fast path: unchanged run of zero XOR bytes!
+                    di += cnt;
                 } else {
                     for (size_t k = 0; k < cnt; ++k) dst[di++] ^= val;
                 }
@@ -169,7 +282,7 @@ AppBadApple::DecodeStatus AppBadApple::decodeNextFrame(uint32_t nowMs) {
     if (!fileOpen_ || !curFb_ || !pktBuf_) return DecodeStatus::ERR;
     bool wrapped = false;
     if (curFrameIdx_ >= hdr_.frameCount) {
-        seekToStart(nowMs); // Loop playback smoothly and realign wall-clock anchor
+        seekToStart(nowMs);
         wrapped = true;
     }
 
@@ -196,33 +309,302 @@ AppBadApple::DecodeStatus AppBadApple::decodeNextFrame(uint32_t nowMs) {
     return wrapped ? DecodeStatus::WRAPPED : DecodeStatus::OK;
 }
 
-bool AppBadApple::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings&) {
+bool AppBadApple::onWheel(WheelEvent ev, const SensorSnapshot&, DeviceSettings& cfg) {
+    const bool zh = (cfg.language == 1);
+
+    // Empty library: procedural demo, no submenu items to trap user
+    if (clipEntries_.empty() && uiMode_ != UiMode::PLAYING) {
+        return false;
+    }
+
+    if (uiMode_ == UiMode::LIST) {
+        const int totalRows = static_cast<int>(clipEntries_.size()) + 1; // +1 for <- BACK
+        if (ev == WheelEvent::LEFT || ev == WheelEvent::LEFT_LONG) {
+            listIdx_ = (listIdx_ + totalRows - 1) % totalRows;
+            if (listIdx_ < listScroll_) listScroll_ = listIdx_;
+            if (listIdx_ >= listScroll_ + 4) listScroll_ = listIdx_ - 3;
+            return true;
+        }
+        if (ev == WheelEvent::RIGHT || ev == WheelEvent::RIGHT_LONG) {
+            listIdx_ = (listIdx_ + 1) % totalRows;
+            if (listIdx_ < listScroll_) listScroll_ = listIdx_;
+            if (listIdx_ >= listScroll_ + 4) listScroll_ = listIdx_ - 3;
+            return true;
+        }
+        if (ev == WheelEvent::OK_SHORT) {
+            if (listIdx_ >= static_cast<int>(clipEntries_.size())) {
+                // Selected "<- BACK" -> let caller return to CLOCK
+                return false;
+            }
+            actionIdx_ = 0; // Default focus on PLAY
+            uiMode_ = UiMode::ACTION;
+            return true;
+        }
+        return false;
+    }
+
+    if (uiMode_ == UiMode::ACTION) {
+        if (ev == WheelEvent::LEFT || ev == WheelEvent::LEFT_LONG) {
+            actionIdx_ = static_cast<uint8_t>((actionIdx_ + 2) % 3);
+            return true;
+        }
+        if (ev == WheelEvent::RIGHT || ev == WheelEvent::RIGHT_LONG) {
+            actionIdx_ = static_cast<uint8_t>((actionIdx_ + 1) % 3);
+            return true;
+        }
+        if (ev == WheelEvent::OK_SHORT) {
+            if (actionIdx_ == 0) {
+                const String& p = clipEntries_[static_cast<size_t>(listIdx_)].path;
+                strncpy(cfg.videoFile, p.c_str(), sizeof(cfg.videoFile) - 1);
+                cfg.videoFile[sizeof(cfg.videoFile) - 1] = '\0';
+                if (openClip(p.c_str())) {
+                    uiMode_ = UiMode::PLAYING;
+                    notifyToast(zh ? "双击或侧键返回列表" : "2xOK / SW2 LIST", 1400);
+                } else {
+                    uiMode_ = UiMode::LIST;
+                    notifyToast(zh ? "打开视频失败" : "OPEN FAILED", 1100);
+                }
+            } else if (actionIdx_ == 1) {
+                confirmIdx_ = 0; // Default focus on CANCEL (safe!)
+                uiMode_ = UiMode::CONFIRM_DEL;
+            } else {
+                uiMode_ = UiMode::LIST;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    if (uiMode_ == UiMode::CONFIRM_DEL) {
+        if (ev == WheelEvent::LEFT || ev == WheelEvent::RIGHT) {
+            confirmIdx_ = confirmIdx_ ? 0 : 1;
+            return true;
+        }
+        if (ev == WheelEvent::OK_SHORT) {
+            if (confirmIdx_ == 1) {
+                deleteSelectedClip(cfg);
+            } else {
+                uiMode_ = UiMode::ACTION;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // ---- MODE_PLAYING ----
     if (ev == WheelEvent::OK_SHORT) {
         togglePause();
         return true;
     }
-    if (fileOpen_ && paused_ && (ev == WheelEvent::LEFT || ev == WheelEvent::RIGHT) && playlist_.size() > 1) {
-        if (ev == WheelEvent::RIGHT) playlistIdx_ = (playlistIdx_ + 1) % static_cast<int>(playlist_.size());
-        else playlistIdx_ = (playlistIdx_ - 1 + static_cast<int>(playlist_.size())) % static_cast<int>(playlist_.size());
-        openClip(playlist_[playlistIdx_].c_str());
+    if (ev == WheelEvent::LEFT || ev == WheelEvent::RIGHT) {
+        if (clipEntries_.size() <= 1) {
+            statusTip_ = zh ? "仅此一部" : "ONLY 1 CLIP";
+            statusTipUntilMs_ = millis() + 1000;
+            osdUntilMs_ = millis() + 1400;
+            return true;
+        }
+        const int n = static_cast<int>(clipEntries_.size());
+        if (ev == WheelEvent::RIGHT) listIdx_ = (listIdx_ + 1) % n;
+        else                         listIdx_ = (listIdx_ + n - 1) % n;
+        const String& p = clipEntries_[static_cast<size_t>(listIdx_)].path;
+        strncpy(cfg.videoFile, p.c_str(), sizeof(cfg.videoFile) - 1);
+        cfg.videoFile[sizeof(cfg.videoFile) - 1] = '\0';
+        openClip(p.c_str());
         return true;
     }
     return false;
 }
 
+void AppBadApple::renderListView(GfxCanvas& gfx, const SensorSnapshot&, const DeviceSettings& cfg) const {
+    gfx.clear(false);
+    const bool zh = (cfg.language == 1);
+    const bool rhine = (cfg.uiTheme == 1);
+    const int nClips = static_cast<int>(clipEntries_.size());
+    const int totalRows = nClips + 1;
+
+    char freeStr[12];
+    fmtByteSizeShort(lfsFreeBytes_, freeStr, sizeof(freeStr));
+
+    if (rhine) {
+        // ---- Industrial / Rhine Archive Video Library ----
+        gfx.fillRect(0, 0, 26, 11, true);
+        gfx.drawText(4, 2, "VID", 1, false);
+        char hdr[36];
+        snprintf(hdr, sizeof(hdr), zh ? "复古片库 %02d" : "ARCHIVE %02d", nClips);
+        gfx.drawTextMix(31, 1, hdr, true);
+        char freeBuf[20];
+        snprintf(freeBuf, sizeof(freeBuf), "FREE %s", freeStr);
+        const int fw = gfx.measureTextWidth(freeBuf, 1);
+        gfx.drawText(250 - fw, 2, freeBuf, 1, true);
+        gfx.drawHLine(0, 12, GfxCanvas::W, true);
+        if (gfx.grayEnabled()) gfx.drawHLineGray(0, 13, GfxCanvas::W, GfxCanvas::GRAY_1);
+
+        // Right vertical scrollbar track (4-gray aware)
+        const int sbX = 248;
+        if (gfx.grayEnabled()) gfx.fillRectGray(sbX, 16, 3, 44, GfxCanvas::GRAY_1);
+        else gfx.drawVLine(sbX + 1, 16, 44, true);
+        const int thumbH = (totalRows <= 4) ? 44 : 14;
+        const int thumbY = (totalRows <= 1) ? 16 : (16 + ((44 - thumbH) * listIdx_) / (totalRows - 1));
+        gfx.fillRect(sbX, thumbY, 3, thumbH, true);
+
+        for (int row = 0; row < 4; ++row) {
+            const int idx = listScroll_ + row;
+            if (idx >= totalRows) break;
+            const int ry = 15 + row * 12;
+            const bool sel = (idx == listIdx_);
+            if (sel) {
+                gfx.fillRect(2, ry, 243, 11, true);
+                gfx.fillRect(0, ry, 1, 11, true);
+            }
+            if (idx == nClips) {
+                const char* bk = zh ? "<- 返回" : "<- BACK";
+                gfx.drawTextMix(6, ry + 1, bk, !sel);
+                gfx.drawText(237, ry + 2, "<", 1, !sel);
+            } else {
+                const ClipEntry& e = clipEntries_[static_cast<size_t>(idx)];
+                char sz[10];
+                fmtByteSizeShort(e.sizeBytes, sz, sizeof(sz));
+                char meta[20];
+                snprintf(meta, sizeof(meta), "%s %s", e.isV2Gray4 ? "[4G]" : "[1B]", sz);
+                const int mw = gfx.measureTextWidth(meta, 1);
+                const String name = clipShortName(e.path);
+                gfx.drawTextMixEllipsis(6, ry + 1, 232 - mw - 6, name.c_str(), !sel);
+                gfx.drawText(241 - mw, ry + 2, meta, 1, !sel);
+            }
+        }
+    } else {
+        // ---- Modern M3E Rounded Video Library ----
+        gfx.fillRoundRect(3, 1, 78, 11, 3, true);
+        const char* title = zh ? "复古视频" : "VIDEOS";
+        const int tw = gfx.measureTextMix(title);
+        gfx.drawTextMix(3 + (78 - tw) / 2, 1, title, false);
+
+        char cntBuf[28];
+        snprintf(cntBuf, sizeof(cntBuf), zh ? "(%d) 剩%s" : "(%d) FREE %s", nClips, freeStr);
+        gfx.drawTextMix(86, 1, cntBuf, true);
+        if (gfx.grayEnabled()) gfx.drawHLineGray(4, 13, 245, GfxCanvas::GRAY_1);
+        else gfx.drawHLine(4, 13, 245, true);
+
+        // Right scrollbar pill
+        const int sbX = 248;
+        if (gfx.grayEnabled()) gfx.fillRoundRectGray(sbX, 16, 3, 44, 1, GfxCanvas::GRAY_1);
+        const int thumbH = (totalRows <= 4) ? 44 : 14;
+        const int thumbY = (totalRows <= 1) ? 16 : (16 + ((44 - thumbH) * listIdx_) / (totalRows - 1));
+        gfx.fillRoundRect(sbX, thumbY, 3, thumbH, 1, true);
+
+        for (int row = 0; row < 4; ++row) {
+            const int idx = listScroll_ + row;
+            if (idx >= totalRows) break;
+            const int ry = 15 + row * 12;
+            const bool sel = (idx == listIdx_);
+            if (sel) {
+                gfx.fillRoundRect(4, ry, 241, 11, 3, true);
+            }
+            if (idx == nClips) {
+                gfx.drawTextMix(10, ry + 1, zh ? "<- 返回" : "<- BACK", !sel);
+                gfx.drawText(235, ry + 2, "<", 1, !sel);
+            } else {
+                const ClipEntry& e = clipEntries_[static_cast<size_t>(idx)];
+                char sz[10];
+                fmtByteSizeShort(e.sizeBytes, sz, sizeof(sz));
+                char meta[20];
+                snprintf(meta, sizeof(meta), "%s %s", e.isV2Gray4 ? "[4G]" : "[1B]", sz);
+                const int mw = gfx.measureTextWidth(meta, 1);
+                const String name = clipShortName(e.path);
+                gfx.drawTextMixEllipsis(10, ry + 1, 228 - mw - 10, name.c_str(), !sel);
+                gfx.drawText(239 - mw, ry + 2, meta, 1, !sel);
+            }
+        }
+    }
+}
+
+void AppBadApple::renderActionModal(GfxCanvas& gfx, const DeviceSettings& cfg) const {
+    const bool zh = (cfg.language == 1);
+    const bool rhine = (cfg.uiTheme == 1);
+    const int x = 22, y = 14, w = 209, h = 36;
+    if (rhine) {
+        gfx.fillRect(x - 1, y - 1, w + 2, h + 2, false);
+        gfx.drawRect(x, y, w, h, true);
+        gfx.fillRect(x, y, w, 13, true);
+    } else {
+        gfx.fillRoundRect(x - 1, y - 1, w + 2, h + 2, 4, false);
+        gfx.drawRoundRect(x, y, w, h, 4, true);
+        gfx.fillRoundRect(x + 2, y + 2, w - 4, 12, 2, true);
+    }
+
+    String title = "VIDEO";
+    if (listIdx_ >= 0 && listIdx_ < static_cast<int>(clipEntries_.size())) {
+        title = clipShortName(clipEntries_[static_cast<size_t>(listIdx_)].path);
+    }
+    gfx.drawTextMixEllipsis(x + 8, y + 2, w - 16, title.c_str(), false);
+
+    const char* btnsZh[3] = { "播放", "删除", "取消" };
+    const char* btnsEn[3] = { "PLAY", "DEL", "BACK" };
+    for (int i = 0; i < 3; ++i) {
+        const int bx = x + 10 + i * 65;
+        const int by = y + 18;
+        const int bw = 58, bh = 13;
+        const bool sel = (actionIdx_ == static_cast<uint8_t>(i));
+        if (rhine) {
+            if (sel) gfx.fillRect(bx, by, bw, bh, true);
+            else     gfx.drawRect(bx, by, bw, bh, true);
+        } else {
+            if (sel) gfx.fillRoundRect(bx, by, bw, bh, 3, true);
+            else     gfx.drawRoundRect(bx, by, bw, bh, 3, true);
+        }
+        const char* lbl = zh ? btnsZh[i] : btnsEn[i];
+        const int lw = gfx.measureTextMix(lbl);
+        gfx.drawTextMix(bx + (bw - lw) / 2, by + 2, lbl, !sel);
+    }
+}
+
+void AppBadApple::renderConfirmDelModal(GfxCanvas& gfx, const DeviceSettings& cfg) const {
+    const bool zh = (cfg.language == 1);
+    const bool rhine = (cfg.uiTheme == 1);
+    const int x = 36, y = 14, w = 181, h = 36;
+    if (rhine) {
+        gfx.fillRect(x - 1, y - 1, w + 2, h + 2, false);
+        gfx.drawRect(x, y, w, h, true);
+        gfx.fillRect(x, y, w, 13, true);
+    } else {
+        gfx.fillRoundRect(x - 1, y - 1, w + 2, h + 2, 4, false);
+        gfx.drawRoundRect(x, y, w, h, 4, true);
+        gfx.fillRoundRect(x + 2, y + 2, w - 4, 12, 2, true);
+    }
+    const char* q = zh ? "确认删除?" : "DELETE?";
+    const int qw = gfx.measureTextMix(q);
+    gfx.drawTextMix(x + (w - qw) / 2, y + 2, q, false);
+
+    const char* btnsZh[2] = { "取消", "确认" };
+    const char* btnsEn[2] = { "NO", "YES" };
+    for (int i = 0; i < 2; ++i) {
+        const int bx = x + 18 + i * 79;
+        const int by = y + 18;
+        const int bw = 66, bh = 13;
+        const bool sel = (confirmIdx_ == static_cast<uint8_t>(i));
+        if (rhine) {
+            if (sel) gfx.fillRect(bx, by, bw, bh, true);
+            else     gfx.drawRect(bx, by, bw, bh, true);
+        } else {
+            if (sel) gfx.fillRoundRect(bx, by, bw, bh, 3, true);
+            else     gfx.drawRoundRect(bx, by, bw, bh, 3, true);
+        }
+        const char* lbl = zh ? btnsZh[i] : btnsEn[i];
+        const int lw = gfx.measureTextMix(lbl);
+        gfx.drawTextMix(bx + (bw - lw) / 2, by + 2, lbl, !sel);
+    }
+}
+
 void AppBadApple::renderProceduralDemo(GfxCanvas& gfx, const DeviceSettings& cfg, uint32_t nowMs) {
-    // Built-in high-contrast Bad-Apple-inspired Yin-Yang silhouette animation when SD clip is absent
     const float t = nowMs * 0.001f;
     const float angle = t * 1.4f;
     const float cs = cosf(angle);
     const float sn = sinf(angle);
-    const int cx = 148; // Center-right balance
+    const int cx = 148;
     const int cy = 32;
     const float R = 25.0f;
 
     gfx.clear(false);
-
-    // Rotating Yin-Yang solid silhouette
     for (int y = cy - 26; y <= cy + 26; ++y) {
         for (int x = cx - 26; x <= cx + 26; ++x) {
             const float dx = static_cast<float>(x - cx);
@@ -242,26 +624,21 @@ void AppBadApple::renderProceduralDemo(GfxCanvas& gfx, const DeviceSettings& cfg
             gfx.setPixel(x, y, lit);
         }
     }
-
-    // Outer Yin-Yang circle outline
     gfx.drawCircle(cx, cy, static_cast<int>(R), true);
-
-    // Title & SD notice, upload hint & URL
     if (cfg.language == 1) {
-        gfx.drawTextMix(12, 18, "复古视频", true);
-        gfx.drawTextMix(12, 30, "SD暂无片源", true);
-        gfx.drawTextMix(12, 42, "请网页上传", true);
-        gfx.drawText(12, 54, "vfd.local", 1, true);
+        gfx.drawTextMix(12, 16, "复古视频", true);
+        gfx.drawTextMix(12, 28, "暂无片源", true);
+        gfx.drawTextMix(12, 40, "双击返回", true);
+        gfx.drawText(12, 53, "vfd.local", 1, true);
     } else {
-        gfx.drawText(14, 18, "BAD APPLE", 1, true);
-        gfx.drawText(14, 30, "NO .VFDV ON SD", 1, true);
-        gfx.drawText(14, 42, "UPLOAD VIA WEB", 1, true);
+        gfx.drawText(14, 16, "RETRO VIDEO", 1, true);
+        gfx.drawText(14, 28, "NO .VFDV FILE", 1, true);
+        gfx.drawText(14, 40, "2xOK TO BACK", 1, true);
         gfx.drawText(14, 52, "http://vfd.local", 1, true);
     }
 }
 
 void AppBadApple::updateStageVu(int stageL, int stageR) {
-    // FW-13 P0: clamp stage bounds to valid framebuffer columns (0..W)
     if (stageL < 0) stageL = 0;
     if (stageR > GfxCanvas::W) stageR = GfxCanvas::W;
     if (!curFb_) return;
@@ -286,20 +663,22 @@ void AppBadApple::updateStageVu(int stageL, int stageR) {
 }
 
 void AppBadApple::renderCinemaSidebars(GfxCanvas& gfx, const SensorSnapshot& snap, int stageL, int stageR) {
-    // Thin vertical cinema stage dividers + Left Cinema Deck Margin
-    if (stageL >= 4) gfx.drawVLine(stageL - 2, 0, GfxCanvas::H, true);
-    if (stageR <= GfxCanvas::W - 4) gfx.drawVLine(stageR + 1, 0, GfxCanvas::H, true);
+    // v1.2.3: explicitly clear both sidebars on BOTH MSB+LSB planes so 4-GRAY video never bleeds behind HUD text
+    if (stageL > 0) gfx.fillRect(0, 0, stageL, GfxCanvas::H, false);
+    if (stageR < GfxCanvas::W) gfx.fillRect(stageR, 0, GfxCanvas::W - stageR, GfxCanvas::H, false);
+
+    if (stageL >= 2) gfx.drawVLine(stageL - 2, 0, GfxCanvas::H, true);
+    if (stageR <= GfxCanvas::W - 2) gfx.drawVLine(stageR + 1, 0, GfxCanvas::H, true);
 
     updateStageVu(stageL, stageR);
 
-    // ---- Left Cinema Deck Margin (strictly y >= 20 so top-left x<44,y<18 burn-in stays dark!) ----
     const int leftW = stageL - 4;
     if (leftW >= 54) {
         char buf[16];
         const uint32_t curSec = (hdr_.fpsNum > 0) ? ((curFrameIdx_ * hdr_.fpsDen) / hdr_.fpsNum) : 0;
         const uint32_t totSec = hdr_.durationMs / 1000u;
 
-        snprintf(buf, sizeof(buf), "%s %uF", paused_ ? "HOLD" : "VFDV",
+        snprintf(buf, sizeof(buf), "%s %uF", paused_ ? "HOLD" : (isGray4_ ? "4G" : "VFDV"),
                  static_cast<unsigned>(hdr_.fpsNum / (hdr_.fpsDen ? hdr_.fpsDen : 1)));
         gfx.drawText(4, 21, buf, 1, true);
 
@@ -310,7 +689,6 @@ void AppBadApple::renderCinemaSidebars(GfxCanvas& gfx, const SensorSnapshot& sna
                  static_cast<unsigned long>(totSec % 60));
         gfx.drawText(16, 40, buf, 1, true);
 
-        // 4 reactive segmented visual-energy bars along bottom-left (y=50..62)
         for (int s = 0; s < 4; ++s) {
             const int bx = 6 + s * 12;
             const int bars = static_cast<int>(vuSmooth_[s] * 5.0f + 0.35f);
@@ -322,7 +700,6 @@ void AppBadApple::renderCinemaSidebars(GfxCanvas& gfx, const SensorSnapshot& sna
         }
     }
 
-    // Right Cinema Deck Margin (top-right clock, title, progress bar, frame counter)
     {
         const int rx = stageR + 5;
         const int rightW = GfxCanvas::W - rx - 2;
@@ -331,8 +708,8 @@ void AppBadApple::renderCinemaSidebars(GfxCanvas& gfx, const SensorSnapshot& sna
             snprintf(buf, sizeof(buf), "%02u:%02u", snap.hour, snap.minute);
             gfx.drawText(GfxCanvas::W - 33, 2, buf, 1, true);
 
-            gfx.drawText(rx, 15, "BAD", 1, true);
-            gfx.drawText(rx, 24, "APPLE!!", 1, true);
+            gfx.drawText(rx, 15, "VFD", 1, true);
+            gfx.drawText(rx, 24, "DECK", 1, true);
 
             const float frac = hdr_.frameCount ? (static_cast<float>(curFrameIdx_) / static_cast<float>(hdr_.frameCount)) : 0.0f;
             gfx.drawProgressBar(rx, 36, rightW, 6, frac);
@@ -344,17 +721,12 @@ void AppBadApple::renderCinemaSidebars(GfxCanvas& gfx, const SensorSnapshot& sna
     }
 }
 
-// ============================================================================
-// Template 3: 1970s NASA / Apollo Left Mission Telemetry + Right 180x64 Stage
-// Ideal for 16:9 / 21:9 widescreen 4K clips! Top-left x<44,y<18 stays dark.
-// ============================================================================
 void AppBadApple::renderNasaLeftDeck(GfxCanvas& gfx, const SensorSnapshot& snap) {
     updateStageVu(74, GfxCanvas::W);
 
-    // Clear left telemetry deck cleanly so stray edge pixels never bleed in
+    // Clear left telemetry deck on BOTH MSB & LSB planes
     gfx.fillRect(0, 0, 73, GfxCanvas::H, false);
 
-    // Center NASA calibration divider rail + CAM1 + mission timecode/frame
     gfx.drawVLine(72, 0, GfxCanvas::H, true);
     gfx.drawHLine(70, 15, 2, true);
     gfx.drawHLine(70, 31, 2, true);
@@ -365,7 +737,7 @@ void AppBadApple::renderNasaLeftDeck(GfxCanvas& gfx, const SensorSnapshot& snap)
     gfx.drawHLine(2, 18, 69, true);
 
     {
-        char buf[18];
+        char buf[24];
         const uint32_t curSec = (hdr_.fpsNum > 0) ? ((curFrameIdx_ * hdr_.fpsDen) / hdr_.fpsNum) : 0;
         const uint32_t totSec = hdr_.durationMs / 1000u;
         const unsigned fpsInt = static_cast<unsigned>(hdr_.fpsNum / (hdr_.fpsDen ? hdr_.fpsDen : 1));
@@ -381,7 +753,6 @@ void AppBadApple::renderNasaLeftDeck(GfxCanvas& gfx, const SensorSnapshot& snap)
         gfx.drawText(51, 31, buf, 1, true);
     }
 
-    // Progress bar + 4 micro VU columns + wall clock
     {
         char buf[18];
         const float frac = hdr_.frameCount ? (static_cast<float>(curFrameIdx_) / static_cast<float>(hdr_.frameCount)) : 0.0f;
@@ -401,7 +772,7 @@ void AppBadApple::renderNasaLeftDeck(GfxCanvas& gfx, const SensorSnapshot& snap)
         gfx.drawText(39, 54, buf, 1, true);
     }
 
-    // Right 180x64 viewport fiducial brackets (FW-13 P2: clamp <=252 / <=62)
+    // Crisp fiducial corners strictly within 74..252, 0..62
     for (int k = 0; k < 4; ++k) {
         gfx.xorPixel(74 + k, 0);   gfx.xorPixel(74, k);
         gfx.xorPixel(252 - k, 0);  gfx.xorPixel(252, k);
@@ -410,18 +781,13 @@ void AppBadApple::renderNasaLeftDeck(GfxCanvas& gfx, const SensorSnapshot& snap)
     }
 }
 
-// ============================================================================
-// Template 4: Seamless Looping Video Wallpaper + Floating NASA CRT Clock Card
-// Turns ANY looping .vfdv clip into a living VFD desktop wallpaper clock!
-// ============================================================================
 void AppBadApple::renderWallpaperClock(GfxCanvas& gfx, const SensorSnapshot& snap, uint32_t nowMs) {
-    // FW-13 P2: keep card + moat strictly within x<=252 / y<=62
     constexpr int cx = 164;
     constexpr int cy = 33;
     constexpr int cw = 88;
     constexpr int ch = 29;
 
-    // Floating rounded CRT card + top telemetry strip (Date + Temp + beacon)
+    // Clear BOTH MSB & LSB planes under floating clock card
     gfx.fillRoundRect(cx - 1, cy - 1, cw + 2, ch + 2, 2, false);
     gfx.drawRoundRect(cx, cy, cw, ch, 2, true);
 
@@ -436,11 +802,8 @@ void AppBadApple::renderWallpaperClock(GfxCanvas& gfx, const SensorSnapshot& sna
         if (((nowMs / 500) % 2) == 0) {
             gfx.fillRect(cx + cw - 7, cy + 4, 3, 3, true);
         }
-
         gfx.drawHLine(cx + 2, cy + 10, cw - 4, true);
     }
-
-    // Crisp 2x HH:MM numerals + small SS seconds
     {
         char hm[8];
         const char sep = (((nowMs / 500) % 2) == 0) ? ':' : ' ';
@@ -454,6 +817,17 @@ void AppBadApple::renderWallpaperClock(GfxCanvas& gfx, const SensorSnapshot& sna
 }
 
 void AppBadApple::render(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg, uint32_t nowMs) {
+    if (uiMode_ != UiMode::PLAYING) {
+        if (clipEntries_.empty()) {
+            renderProceduralDemo(gfx, cfg, nowMs);
+            return;
+        }
+        renderListView(gfx, snap, cfg);
+        if (uiMode_ == UiMode::ACTION) renderActionModal(gfx, cfg);
+        else if (uiMode_ == UiMode::CONFIRM_DEL) renderConfirmDelModal(gfx, cfg);
+        return;
+    }
+
     if (!fileOpen_) {
         renderProceduralDemo(gfx, cfg, nowMs);
         return;
@@ -464,7 +838,6 @@ void AppBadApple::render(GfxCanvas& gfx, const SensorSnapshot& snap, const Devic
         const uint32_t targetIdx = static_cast<uint32_t>(
             (elapsedMs * hdr_.fpsNum) / (static_cast<uint64_t>(hdr_.fpsDen) * 1000ULL)
         );
-        // F4 fix: decode catch-up frames, but break immediately on loop wrap so frames 0..6 are never skipped!
         int catchup = 0;
         bool wrapped = false;
         while (curFrameIdx_ <= targetIdx && catchup < 8) {
@@ -474,25 +847,17 @@ void AppBadApple::render(GfxCanvas& gfx, const SensorSnapshot& snap, const Devic
                 wrapped = true;
                 break;
             }
-            if (st == DecodeStatus::ERR) {
-                break;
-            }
+            if (st == DecodeStatus::ERR) break;
         }
         if (!wrapped && curFrameIdx_ < targetIdx) {
-            // If playback fell far behind (e.g. heavy SD pause), resync wall-clock anchor
             playStartMs_ = nowMs - static_cast<uint32_t>(
                 (static_cast<uint64_t>(curFrameIdx_) * hdr_.fpsDen * 1000ULL) / hdr_.fpsNum
             );
         }
     }
 
-    // Dispatch one of 5 VFD templates encoded in VfdvHeader.flags bits 1..3 (or WebUI wallpaper override)
     const uint8_t tpl = forceWallpaper_ ? 4u : static_cast<uint8_t>((hdr_.flags >> 1) & 0x07u);
 
-    // Copy decoded video plane(s):
-    //   VFDV v2 (4-GRAY): MSB at curFb_[0..2023], LSB at curFb_[2024..4047].
-    //   In 1-BIT mode only MSB is displayed so fallback stays crisp without corruption.
-    //   VFDV v1 (1-BIT): mirror MSB into LSB so 4-gray panel renders pure L3 white without ghosts.
     if (curFb_) {
         memcpy(gfx.raw(), curFb_, BoardPins::VFD_FB_BYTES);
         if (gfx.rawLsb()) {
@@ -504,125 +869,63 @@ void AppBadApple::render(GfxCanvas& gfx, const SensorSnapshot& snap, const Devic
     }
 
     if (tpl == 1) {
-        renderCinemaSidebars(gfx, snap, 64, 192);
+        renderCinemaSidebars(gfx, snap, 62, 190);
     } else if (tpl == 2) {
-        renderCinemaSidebars(gfx, snap, 85, 171);
+        renderCinemaSidebars(gfx, snap, 84, 169);
     } else if (tpl == 3) {
         renderNasaLeftDeck(gfx, snap);
     } else if (tpl == 4) {
         renderWallpaperClock(gfx, snap, nowMs);
     } else if (paused_ || static_cast<int32_t>(osdUntilMs_ - nowMs) > 0) {
-        // Brief auto-hiding bottom progress bar for full-width 256x64 clips
-        gfx.fillRect(0, 54, GfxCanvas::W, 10, false);
+        gfx.fillRect(0, 54, GfxCanvas::W, 9, false);
         gfx.drawHLine(0, 54, GfxCanvas::W, true);
         char osd[44];
-        snprintf(osd, sizeof(osd), "%s %lu/%lu",
-                 paused_ ? "PAUSED" : "PLAY",
-                 static_cast<unsigned long>(curFrameIdx_),
-                 static_cast<unsigned long>(hdr_.frameCount));
-        gfx.drawText(4, 56, osd, 1, true);
-        const float frac = hdr_.frameCount ? (static_cast<float>(curFrameIdx_) / hdr_.frameCount) : 0.0f;
-        gfx.drawProgressBar(130, 56, 122, 7, frac);
+        if (statusTip_.length() > 0 && static_cast<int32_t>(statusTipUntilMs_ - nowMs) > 0) {
+            snprintf(osd, sizeof(osd), "%s", statusTip_.c_str());
+            gfx.drawTextMix(4, 53, osd, true);
+        } else {
+            snprintf(osd, sizeof(osd), "%s %lu/%lu",
+                     paused_ ? "PAUSED" : (isGray4_ ? "4G PLAY" : "PLAY"),
+                     static_cast<unsigned long>(curFrameIdx_),
+                     static_cast<unsigned long>(hdr_.frameCount));
+            gfx.drawText(4, 56, osd, 1, true);
+        }
+        const float frac = hdr_.frameCount ? (static_cast<float>(curFrameIdx_) / static_cast<float>(hdr_.frameCount)) : 0.0f;
+        gfx.drawProgressBar(130, 56, 122, 6, frac);
     }
 }
 
-// ============================================================================
-// V3.8.30-R2: Semantic spatial ignition zones for the physical VFD micro-arc
-// engine. Every VFDV template gets its own choreography:
-//   No clip (procedural) : 8 zones = 4 text lines + yin-yang as 4 clockwise
-//                          quadrants (dial then fills)
-//   Template 1/2 cinema  : 10 zones = 4 left telemetry blocks + 2 video strips
-//                          + 4 right telemetry blocks
-//   Template 3 NASA      : 10 zones = CAM1 header + rail + rule + timecode
-//                          + frame/fps + progress + VU + clock + 2 video strips
-//   Template 4 wallpaper : 7 zones = 3 background video strips (sparse sparks)
-//                          + date strip + HH + MM + SS
-//   Template 0 (raw 256x64 clip): return 0 -> one clean whole-screen HV strike
-// ============================================================================
 uint8_t AppBadApple::getWakeZones(const SensorSnapshot& snap, const DeviceSettings& cfg,
                                   WakeZone* outZones, uint8_t maxZones) const {
     (void)snap;
     (void)cfg;
     if (!outZones || maxZones == 0) return 0;
+    if (uiMode_ != UiMode::PLAYING || !fileOpen_) return 0;
 
     uint8_t n = 0;
     auto addZone = [&](uint16_t x, uint8_t y, uint16_t w, uint8_t h,
                        uint8_t startPct, uint8_t lockPct, uint8_t flags, uint8_t group) {
         if (n >= maxZones) return;
         WakeZone& z = outZones[n++];
-        z.x = x;
-        z.y = y;
-        z.w = w;
-        z.h = h;
-        z.startPct = startPct;
-        z.lockPct = lockPct;
-        z.flags = flags;
-        z.group = group;
+        z.x = x; z.y = y; z.w = w; z.h = h;
+        z.startPct = startPct; z.lockPct = lockPct; z.flags = flags; z.group = group;
     };
 
-    if (!fileOpen_) {
-        // Procedural demo: four left text lines + rotating yin-yang (cx=148, cy=32, R=25)
-        addZone(10, 16, 100, 11, 8, 30, 0, 1);
-        addZone(10, 28, 100, 11, 13, 36, 0, 1);
-        addZone(10, 40, 100, 11, 18, 42, 0, 1);
-        addZone(10, 51, 100, 13, 23, 48, 0, 1);
-        addZone(123, 7, 26, 26, 14, 40, 0, 0);   // yin-yang top-left
-        addZone(148, 7, 26, 26, 20, 46, 0, 0);   // top-right
-        addZone(148, 32, 26, 26, 26, 52, 0, 0);  // bottom-right
-        addZone(123, 32, 26, 26, 32, 58, 0, 0);  // bottom-left
-        return n;
-    }
-
     const uint8_t tpl = forceWallpaper_ ? 4u : static_cast<uint8_t>((hdr_.flags >> 1) & 0x07u);
-    if (tpl == 0 || tpl >= 5) {
-        // Undefined / full-screen raw 256x64 clip frames are opaque whole images:
-        // let the engine fire one clean full-screen HV arc strike instead.
-        return 0;
-    }
-
+    if (tpl == 0 || tpl >= 5) return 0;
     if (tpl == 1 || tpl == 2) {
-        const int stageL = (tpl == 1) ? 64 : 85;
-        const int stageR = (tpl == 1) ? 192 : 171;
-        // Left cinema deck telemetry (drawn for both templates: leftW >= 54)
-        addZone(4, 20, 56, 9, 8, 30, 0, 0);    // codec / HOLD tag
-        addZone(4, 30, 56, 9, 12, 36, 0, 0);   // current timecode
-        addZone(4, 39, 56, 9, 16, 42, 0, 0);   // total duration
-        addZone(4, 48, 52, 15, 22, 52, 0, 0);  // four VU columns
-        // Video viewport split into two strips so one frame never floods the link
-        addZone(static_cast<uint16_t>(stageL), 0, static_cast<uint16_t>(stageR - stageL), 32, 26, 62, 0, 1);
-        addZone(static_cast<uint16_t>(stageL), 32, static_cast<uint16_t>(stageR - stageL), 32, 30, 66, 0, 1);
-        // Right cinema deck telemetry
-        const int rx = stageR + 5;
-        const int rightW = GfxCanvas::W - rx - 2;
-        addZone(223, 0, 33, 11, 10, 32, 0, 2);                                                     // wall clock
-        addZone(static_cast<uint16_t>(rx), 14, static_cast<uint16_t>(rightW), 18, 14, 40, 0, 2);   // BAD / APPLE!!
-        addZone(static_cast<uint16_t>(rx), 34, static_cast<uint16_t>(rightW), 10, 18, 46, 0, 2);   // progress bar
-        addZone(static_cast<uint16_t>(rx), 44, static_cast<uint16_t>(rightW), 18, 34, 92, WZ_STUBBORN, 2);
+        const int stageL = (tpl == 1) ? 62 : 84;
+        const int stageR = (tpl == 1) ? 190 : 169;
+        addZone(4, 20, 54, 42, 10, 48, 0, 0);
+        addZone(static_cast<uint16_t>(stageL), 0, static_cast<uint16_t>(stageR - stageL), 63, 26, 66, 0, 1);
+        addZone(static_cast<uint16_t>(stageR + 4), 0, static_cast<uint16_t>(GfxCanvas::W - stageR - 4), 63, 18, 62, 0, 2);
         return n;
     }
-
     if (tpl == 3) {
-        // 1970s NASA / Apollo left mission deck + right 180x64 viewport
-        addZone(44, 0, 28, 13, 8, 30, 0, 0);                       // CAM1 / HOLD header
-        addZone(2, 17, 69, 3, 3, 18, WZ_FAST | WZ_NO_JITTER, 3);   // header rule
-        addZone(71, 0, 3, 64, 4, 20, WZ_FAST | WZ_NO_JITTER, 3);   // calibration rail
-        addZone(2, 20, 68, 9, 12, 38, 0, 0);                       // mission timecode
-        addZone(2, 30, 68, 9, 16, 44, 0, 0);                       // frame counter + fps
-        addZone(2, 39, 70, 10, 20, 48, 0, 0);                      // progress bar + ticks
-        addZone(2, 49, 34, 14, 24, 54, 0, 0);                      // four micro VU columns
-        addZone(37, 53, 33, 9, 28, 58, 0, 0);                      // wall clock
-        addZone(74, 0, 180, 32, 30, 66, 0, 1);                     // viewport top strip
-        addZone(74, 32, 180, 32, 34, 70, 0, 1);                    // viewport bottom strip
+        addZone(2, 0, 71, 63, 8, 48, 0, 0);
+        addZone(74, 0, 179, 63, 28, 68, 0, 1);
         return n;
     }
-
-    // Template 4: looping video wallpaper + floating CRT clock card (cx=166, cy=34, 88x29)
-    addZone(0, 0, 166, 32, 4, 30, WZ_SPARSE_SPARK | WZ_NO_JITTER, 0);
-    addZone(0, 32, 166, 32, 8, 34, WZ_SPARSE_SPARK | WZ_NO_JITTER, 0);
-    addZone(166, 0, 90, 34, 12, 40, WZ_SPARSE_SPARK | WZ_NO_JITTER, 0);
-    addZone(166, 34, 88, 12, 18, 46, 0, 1);   // date + temp + beacon + rule
-    addZone(170, 46, 36, 16, 26, 58, 0, 1);   // HH numerals + colon
-    addZone(206, 46, 24, 16, 32, 68, 0, 1);   // MM numerals
-    addZone(236, 52, 13, 8, 40, 92, WZ_STUBBORN, 1); // SS seconds
+    addZone(0, 0, 253, 63, 8, 40, WZ_SPARSE_SPARK | WZ_NO_JITTER, 0);
     return n;
 }

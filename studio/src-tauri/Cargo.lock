@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "gp1247ai-studio"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",

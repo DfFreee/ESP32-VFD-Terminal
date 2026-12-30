@@ -1,7 +1,6 @@
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,8 +24,8 @@ pub struct CitySearchResult {
 }
 
 /// Split Chinese compound queries such as:
-/// - "山东省枣庄市市中区" -> (prov="山东省", adm="枣庄", loc="市中区")
-/// - "枣庄市市中区"       -> (prov="",      adm="枣庄", loc="市中区")
+/// - "浙江省杭州市西湖区" -> (prov="浙江省", adm="杭州", loc="西湖区")
+/// - "北京市海淀区"       -> (prov="",      adm="北京", loc="海淀区")
 /// - "杭州市西湖区"       -> (prov="",      adm="杭州", loc="西湖区")
 /// - "北京"               -> (prov="",      adm="",     loc="北京")
 pub fn split_cn_city_query(raw: &str) -> (String, String, String) {
@@ -65,7 +64,7 @@ pub fn split_cn_city_query(raw: &str) -> (String, String, String) {
             loc = s[end..].to_string();
         }
     }
-    // Strip trailing "市" only when it's a pure city like "枣庄市" (no district suffix)
+    // Strip trailing "市" only when it's a pure city like "杭州市" (no district suffix)
     if adm.is_empty() && loc.ends_with('市') && loc.chars().count() > 2 {
         loc = loc.trim_end_matches('市').to_string();
     }
@@ -90,11 +89,9 @@ const CHINA_CITIES_FALLBACK: &[(&str, &str, &str, f64, f64, &str)] = &[
     ("郑州", "河南省", "郑州", 34.7466, 113.6253, "101180101"),
     ("青岛", "山东省", "青岛", 36.0671, 120.3826, "101120201"),
     ("济南", "山东省", "济南", 36.6512, 117.1201, "101120101"),
-    ("市中区", "山东省", "济南", 36.6512, 117.1201, "101120102"),
-    ("枣庄", "山东省", "枣庄", 34.8105, 117.3238, "101121401"),
-    ("市中区", "山东省", "枣庄", 34.8632, 117.5562, "101121402"),
-    ("薛城区", "山东省", "枣庄", 34.7985, 117.2623, "101121403"),
-    ("滕州", "山东省", "枣庄", 35.1079, 117.1666, "101121405"),
+    ("市北区", "山东省", "青岛", 36.0875, 120.3746, "101120202"),
+    ("海淀区", "北京市", "北京", 39.9593, 116.2981, "101010200"),
+    ("西湖区", "浙江省", "杭州", 30.2593, 120.1302, "101210101"),
     ("厦门", "福建省", "厦门", 24.4798, 118.0894, "101230201"),
     ("福州", "福建省", "福州", 26.0745, 119.2965, "101230101"),
     ("合肥", "安徽省", "合肥", 31.8206, 117.2272, "101220101"),
@@ -181,17 +178,7 @@ pub fn search_offline_fallback(query: &str) -> Vec<CityItem> {
     scored.into_iter().take(8).map(|(_, it)| it).collect()
 }
 
-fn pct_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() * 3);
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
+use crate::http_util::{pct_encode, shared_http_client};
 
 const MAX_QWEATHER_BYTES: usize = 512 * 1024; // 512 KB cap (prevents gzip bombs)
 
@@ -333,10 +320,7 @@ pub async fn city_search(
     }
 
     let (prov, adm, loc) = split_cn_city_query(query);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(5500))
-        .build()
-        .ok();
+    let client: Option<&reqwest::Client> = Some(shared_http_client());
 
     let host = qw_host.unwrap_or_default().trim().to_string();
     let key = qw_key.unwrap_or_default().trim().to_string();
@@ -458,11 +442,11 @@ mod tests {
 
     #[test]
     fn splits_compound_chinese_city_queries() {
-        let (p1, a1, l1) = split_cn_city_query("枣庄市市中区");
-        assert_eq!((p1.as_str(), a1.as_str(), l1.as_str()), ("", "枣庄", "市中区"));
+        let (p1, a1, l1) = split_cn_city_query("北京市海淀区");
+        assert_eq!((p1.as_str(), a1.as_str(), l1.as_str()), ("", "北京", "海淀区"));
 
-        let (p2, a2, l2) = split_cn_city_query("山东省枣庄市市中区");
-        assert_eq!((p2.as_str(), a2.as_str(), l2.as_str()), ("山东省", "枣庄", "市中区"));
+        let (p2, a2, l2) = split_cn_city_query("浙江省杭州市西湖区");
+        assert_eq!((p2.as_str(), a2.as_str(), l2.as_str()), ("浙江省", "杭州", "西湖区"));
 
         let (p3, a3, l3) = split_cn_city_query("杭州市西湖区");
         assert_eq!((p3.as_str(), a3.as_str(), l3.as_str()), ("", "杭州", "西湖区"));
@@ -470,9 +454,9 @@ mod tests {
         let (p4, a4, l4) = split_cn_city_query("北京");
         assert_eq!((p4.as_str(), a4.as_str(), l4.as_str()), ("", "", "北京"));
 
-        // Leading "市" (e.g. "市中区") must NOT be cut into "中区"!
-        let (p5, a5, l5) = split_cn_city_query("市中区");
-        assert_eq!((p5.as_str(), a5.as_str(), l5.as_str()), ("", "", "市中区"));
+        // Leading "市" (e.g. "市北区") must NOT be cut into "北区"!
+        let (p5, a5, l5) = split_cn_city_query("市北区");
+        assert_eq!((p5.as_str(), a5.as_str(), l5.as_str()), ("", "", "市北区"));
     }
 
     #[test]
@@ -489,16 +473,17 @@ mod tests {
     }
 
     #[test]
-    fn offline_fallback_finds_zaozhuang_shizhong_and_never_fakes_shanghai() {
-        let zz = search_offline_fallback("枣庄市市中区");
-        assert!(!zz.is_empty());
-        assert_eq!(zz[0].name, "市中区");
-        assert_eq!(zz[0].adm2, "枣庄");
-        assert_eq!(zz[0].loc_id, "101121402");
-
+    fn offline_fallback_finds_hangzhou_beijing_and_never_fakes_shanghai() {
         let hz = search_offline_fallback("杭州市西湖区");
         assert!(!hz.is_empty());
+        assert_eq!(hz[0].name, "西湖区");
         assert_eq!(hz[0].adm2, "杭州");
+        assert_eq!(hz[0].loc_id, "101210101");
+
+        let hd = search_offline_fallback("北京市海淀区");
+        assert!(!hd.is_empty());
+        assert_eq!(hd[0].adm2, "北京");
+        assert_eq!(hd[0].name, "海淀区");
 
         let bj = search_offline_fallback("北京");
         assert!(!bj.is_empty());
@@ -515,7 +500,7 @@ mod tests {
         use flate2::Compression;
         use std::io::Write;
 
-        let sample = r#"{"code":"200","location":[{"name":"市中区","id":"101121402","adm2":"枣庄","adm1":"山东省","country":"中国","lat":"34.8632","lon":"117.5562"}]}"#;
+        let sample = r#"{"code":"200","location":[{"name":"西湖区","id":"101210101","adm2":"杭州","adm1":"浙江省","country":"中国","lat":"30.2593","lon":"120.1302"}]}"#;
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
         enc.write_all(sample.as_bytes()).expect("gzip write");
         let gz_bytes = enc.finish().expect("gzip finish");
@@ -523,10 +508,10 @@ mod tests {
 
         let parsed_gz = decode_maybe_gzip_json(&gz_bytes).expect("decode gzip json");
         assert_eq!(parsed_gz["code"], "200");
-        assert_eq!(parsed_gz["location"][0]["id"], "101121402");
-        assert_eq!(parsed_gz["location"][0]["adm2"], "枣庄");
+        assert_eq!(parsed_gz["location"][0]["id"], "101210101");
+        assert_eq!(parsed_gz["location"][0]["adm2"], "杭州");
 
         let parsed_plain = decode_maybe_gzip_json(sample.as_bytes()).expect("decode plain json");
-        assert_eq!(parsed_plain["location"][0]["name"], "市中区");
+        assert_eq!(parsed_plain["location"][0]["name"], "西湖区");
     }
 }

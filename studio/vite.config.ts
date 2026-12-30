@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { createCompanionManager, discoverVfdDevices, searchCitiesOnline } from './companion-manager.mjs';
 
 const __studioDir = path.dirname(fileURLToPath(import.meta.url));
+const STUDIO_PKG_VERSION = JSON.parse(fs.readFileSync(path.join(__studioDir, 'package.json'), 'utf8')).version as string;
 const DEFAULT_VFD_HOST = process.env.VFD_HOST || 'vfd.local';
 
 // Only allow private LAN IPv4, localhost, or mDNS .local hostnames to prevent open-proxy abuse.
@@ -157,6 +159,9 @@ function vfdApiProxyPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(STUDIO_PKG_VERSION),
+  },
   plugins: [react(), tailwindcss(), vfdApiProxyPlugin()],
   server: {
     host: '127.0.0.1',

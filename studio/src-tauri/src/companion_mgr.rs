@@ -14,7 +14,7 @@ use tauri::{AppHandle, Manager, State};
 use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::http_util::CREATE_NO_WINDOW;
 
 const SERVICE_KEYS: [&str; 4] = ["pcmon", "audio", "lyrics", "notify"];
 const MAX_LOGS: usize = 60;

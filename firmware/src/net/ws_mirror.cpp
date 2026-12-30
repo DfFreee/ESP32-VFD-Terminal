@@ -1,9 +1,9 @@
 #include "net/ws_mirror.h"
 #include "net/ext_canvas.h"
+#include "utils/psram_alloc.h"
 #include <mbedtls/sha1.h>
 #include <mbedtls/base64.h>
 #include <lwip/sockets.h>
-#include <esp_heap_caps.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -97,22 +97,21 @@ bool WsMirror::computeAcceptKey(const char* key, char outB64[40]) {
     return true;
 }
 
-static uint8_t* allocPsramOrDram(size_t sz) {
-    uint8_t* p = static_cast<uint8_t*>(heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!p) p = static_cast<uint8_t*>(malloc(sz));
+static uint8_t* allocZeroedPsramOrDram(size_t sz) {
+    uint8_t* p = static_cast<uint8_t*>(allocPsramOrDram(sz));
     if (p) memset(p, 0, sz);
     return p;
 }
 
 bool WsMirror::ensureSlotBuffers(ClientSlot& s) {
-    if (!s.prev) s.prev = allocPsramOrDram(FB2_SIZE);
-    if (!s.txBuf) s.txBuf = allocPsramOrDram(TX_MAX_SIZE);
+    if (!s.prev) s.prev = allocZeroedPsramOrDram(FB2_SIZE);
+    if (!s.txBuf) s.txBuf = allocZeroedPsramOrDram(TX_MAX_SIZE);
     return (s.prev != nullptr && s.txBuf != nullptr);
 }
 
 bool WsMirror::ensureScratchBuffers() {
-    if (!curFrame_) curFrame_ = allocPsramOrDram(FB2_SIZE);
-    if (!encTmp_) encTmp_ = allocPsramOrDram(FB2_SIZE);
+    if (!curFrame_) curFrame_ = allocZeroedPsramOrDram(FB2_SIZE);
+    if (!encTmp_) encTmp_ = allocZeroedPsramOrDram(FB2_SIZE);
     return (curFrame_ != nullptr && encTmp_ != nullptr);
 }
 
@@ -360,8 +359,7 @@ void WsMirror::serviceOpenRx(ClientSlot& s, uint32_t nowMs) {
             if (plen == ExtCanvasManager::GRAY2_BYTES + 1u) {
                 static uint8_t* sWsCanvasBuf = nullptr;
                 if (!sWsCanvasBuf) {
-                    sWsCanvasBuf = static_cast<uint8_t*>(heap_caps_malloc(ExtCanvasManager::GRAY2_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-                    if (!sWsCanvasBuf) sWsCanvasBuf = static_cast<uint8_t*>(malloc(ExtCanvasManager::GRAY2_BYTES));
+                    sWsCanvasBuf = static_cast<uint8_t*>(allocPsramOrDram(ExtCanvasManager::GRAY2_BYTES));
                 }
                 const int magicRaw = s.client.read();
                 if (magicRaw < 0) {

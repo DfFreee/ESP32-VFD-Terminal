@@ -5,6 +5,7 @@ pub mod companion_mgr;
 pub mod device_discovery;
 pub mod earth_clouds;
 pub mod flash_native;
+pub mod http_util;
 pub mod open_api;
 pub mod usb_native;
 pub mod wifi_proxy;
@@ -17,9 +18,9 @@ use card_plugins::{
 };
 use city_search::city_search;
 use device_discovery::discover_vfd_devices;
-use earth_clouds::{earth_clouds_status, earth_clouds_sync, CloudSyncState};
+use earth_clouds::{earth_clouds_sync, CloudSyncState};
 use flash_native::{
-    flash_inspect_bin, flash_inspect_bytes, flash_list_bundled, flash_start_usb,
+    flash_inspect_bytes, flash_list_bundled, flash_start_usb,
     flash_start_usb_bytes, plugin_flash_ota1_usb, plugin_list_local_bins, plugin_recover_boot_app0,
 };
 use open_api::{open_api_configure, open_api_set_transport, open_api_status, OpenApiServer};
@@ -34,7 +35,7 @@ use tauri::{AppHandle, Manager, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use usb_native::{
     usb_connect, usb_disconnect, usb_get_status, usb_list_ports, usb_send_cmd, usb_set_kv,
-    usb_set_mirror, usb_write_raw, UsbManager,
+    usb_write_raw, UsbManager,
 };
 use wifi_proxy::{vfd_http_request, vfd_http_screen, vfd_upload_file, wifi_ota_upload_bundled, wifi_ota_upload_bytes};
 
@@ -195,7 +196,6 @@ pub fn run() {
             usb_disconnect,
             usb_send_cmd,
             usb_write_raw,
-            usb_set_mirror,
             usb_get_status,
             usb_set_kv,
             vfd_http_request,
@@ -206,9 +206,7 @@ pub fn run() {
             city_search,
             discover_vfd_devices,
             earth_clouds_sync,
-            earth_clouds_status,
             flash_list_bundled,
-            flash_inspect_bin,
             flash_inspect_bytes,
             flash_start_usb,
             flash_start_usb_bytes,

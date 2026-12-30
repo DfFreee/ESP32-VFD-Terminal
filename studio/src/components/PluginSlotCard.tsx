@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Gamepad2, LifeBuoy, Play, RefreshCw, Trash2, UploadCloud, Usb } from 'lucide-react';
 import { toast } from 'sonner';
 import { isTauri, tauriInvoke } from '../transport/tauriEnv';
+import { vfdHttpRequest } from '../transport/vfdHttp';
+import { fmtBytes as fmtKb } from '../lib/format';
 
 interface LocalPluginBinInfo {
   name: string;
@@ -34,11 +36,6 @@ interface PluginSlotCardProps {
   ) => Promise<string>;
 }
 
-function fmtKb(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
 export function PluginSlotCard({ selPort, wifiHost, onUploadFile }: PluginSlotCardProps) {
   const desktop = isTauri();
   const [localBins, setLocalBins] = useState<LocalPluginBinInfo[]>([]);
@@ -62,21 +59,9 @@ export function PluginSlotCard({ selPort, wifiHost, onUploadFile }: PluginSlotCa
     async (path: string, method: 'GET' | 'POST' = 'GET'): Promise<{ ok: boolean; status: number; body: string } | null> => {
       const host = (wifiHost || '').trim();
       if (!host) return null;
-      if (desktop) {
-        return await tauriInvoke<{ ok: boolean; status: number; body: string }>('vfd_http_request', {
-          target: host,
-          path,
-          method,
-        });
-      }
-      const resp = await fetch(`/vfd-api${path}`, {
-        method,
-        headers: { 'X-Vfd-Target': host },
-        cache: 'no-store',
-      });
-      return { ok: resp.ok, status: resp.status, body: await resp.text() };
+      return await vfdHttpRequest(host, path, { method });
     },
-    [desktop, wifiHost],
+    [wifiHost],
   );
 
   const refreshSlot = useCallback(async () => {

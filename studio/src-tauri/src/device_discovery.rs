@@ -11,8 +11,7 @@ use tokio::task::JoinSet;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::http_util::{shared_http_client, CREATE_NO_WINDOW};
 
 /// Espressif OUI prefixes (lowercase dash-separated) including this project's S3 board prefix `44-7b-30`.
 const ESPRESSIF_OUIS: &[&str] = &[
@@ -430,10 +429,7 @@ pub async fn discover_vfd_devices(last_ip: Option<String>) -> Result<Vec<Discove
         .and_then(|s| s.parse::<Ipv4Addr>().ok())
         .filter(|ip| is_valid_lan_ipv4(*ip));
 
-    let client = Client::builder()
-        .pool_max_idle_per_host(1)
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
+    let client = shared_http_client().clone();
 
     // Run Tier 1 (mDNS), Tier 3 (ARP), and active physical subnet enumeration in parallel!
     let (mdns_ips, (arp_entries, has_hotspot_gw), mut subnets) = tokio::join!(

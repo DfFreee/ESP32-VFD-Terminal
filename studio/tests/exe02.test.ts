@@ -15,6 +15,13 @@ import {
   VFDV_FTYPE_RAW,
   VFDV_GRAY_FB_BYTES,
   VFDV_HDR_BYTES,
+  VFDV_TEMPLATES,
+  computeOtsuThreshold,
+  computePanLimits,
+  computeVideoFitRect,
+  computeViewfinderRect,
+  computeZoomPanSourceRect,
+  decodeVfdvFile,
   encodeVfdvFile,
   encodeVfdvV2File,
   packBitsDecode,
@@ -181,5 +188,80 @@ describe('VFDV v2 4-GRAY video encoder (v1.2.2)', () => {
     assert.equal(off, bin.length);
     assert.equal(seenTypes[1], VFDV_FTYPE_NOOP);
     assert.equal(seenTypes[2], VFDV_FTYPE_DELTA_XOR_RLE);
+  });
+
+  it('computes contain, cover (+cropOffsetY), and fill framing rects accurately', () => {
+    // 16:9 (1280x720) -> 253x63
+    const contain = computeVideoFitRect(1280, 720, 253, 63, 'contain', 0);
+    assert.ok(contain.h <= 63 + 1e-6 && Math.abs(contain.h - 63) < 1e-6);
+    assert.ok(Math.abs(contain.w - 112) < 1e-6);
+    assert.ok(Math.abs(contain.x - (253 - 112) / 2) < 1e-6);
+    assert.ok(Math.abs(contain.y) < 1e-6);
+
+    const coverTop = computeVideoFitRect(1280, 720, 253, 63, 'cover', -100);
+    const coverMid = computeVideoFitRect(1280, 720, 253, 63, 'cover', 0);
+    const coverBot = computeVideoFitRect(1280, 720, 253, 63, 'cover', 100);
+    assert.ok(Math.abs(coverMid.w - 253) < 1e-6);
+    assert.ok(coverMid.h > 140);
+    assert.ok(Math.abs(coverTop.y) < 1e-6);
+    assert.ok(Math.abs(coverMid.y - (63 - coverMid.h) / 2) < 1e-6);
+    assert.ok(Math.abs(coverBot.y - (63 - coverBot.h)) < 1e-6);
+    // Out-of-range cropOffsetY clamps safely
+    const coverClamp = computeVideoFitRect(1280, 720, 253, 63, 'cover', 999);
+    assert.ok(Math.abs(coverClamp.y - coverBot.y) < 1e-6);
+
+    const fill = computeVideoFitRect(1280, 720, 253, 63, 'fill', 50);
+    assert.deepEqual(fill, { x: 0, y: 0, w: 253, h: 63 });
+
+    // Ultra-wide 5:1 (1000x200) in cover mode stays horizontally centered
+    const wide = computeVideoFitRect(1000, 200, 253, 63, 'cover', 50);
+    assert.ok(Math.abs(wide.h - 63) < 1e-6);
+    assert.ok(Math.abs(wide.y) < 1e-6);
+    assert.ok(wide.x < 0 && Math.abs(wide.x - (253 - wide.w) / 2) < 1e-6);
+  });
+
+  it('encodes/decodes v1 & v2 template flags, Otsu threshold, invert, and zoom/pan viewfinder crop (v1.2.3)', () => {
+    for (const t of VFDV_TEMPLATES) {
+      assert.ok(t.stageX >= 0 && t.stageX + t.stageW <= 253);
+      assert.equal(t.stageH, 63);
+    }
+
+    const luma = new Float32Array(200);
+    for (let i = 0; i < 100; i++) luma[i] = 20;
+    for (let i = 100; i < 200; i++) luma[i] = 220;
+    const th = computeOtsuThreshold(luma);
+    assert.ok(th >= 20 && th < 220);
+
+    const f0 = new Uint8Array(VFDV_GRAY_FB_BYTES);
+    f0[10] = 0xCC;
+    f0[VFDV_FB_BYTES + 10] = 0x33;
+    const f1 = new Uint8Array(f0);
+    f1[11] = 0xF0;
+    const v2 = encodeVfdvV2File([f0, f1], 24, 30, 3);
+    const dec2 = decodeVfdvFile(v2);
+    assert.equal(dec2.version, 2);
+    assert.equal(dec2.isGray4, true);
+    assert.equal(dec2.templateId, 3);
+    assert.equal(dec2.flags & VFDV_FLAG_GRAY4, VFDV_FLAG_GRAY4);
+    assert.deepEqual(dec2.frames[0], f0);
+    assert.deepEqual(dec2.frames[1], f1);
+
+    const m0 = new Uint8Array(VFDV_FB_BYTES);
+    m0[3] = 0xA5;
+    const v1 = encodeVfdvFile([m0, new Uint8Array(m0)], 15, 30, 1);
+    const dec1 = decodeVfdvFile(v1);
+    assert.equal(dec1.version, 1);
+    assert.equal(dec1.isGray4, false);
+    assert.equal(dec1.templateId, 1);
+    assert.deepEqual(dec1.frames[0], m0);
+    assert.deepEqual(dec1.frames[1], m0);
+
+    const vf = computeViewfinderRect(480, 270, 179, 63);
+    const lim = computePanLimits(1920, 1080, vf.w, vf.h, 2.0);
+    assert.ok(lim.maxX > 0 && lim.maxY > 0);
+    const sr = computeZoomPanSourceRect(1920, 1080, vf.w, vf.h, 2.0, 9999, -9999);
+    assert.ok(sr.x >= -1e-3 && sr.y >= -1e-3);
+    assert.ok(sr.x + sr.w <= 1920 + 1e-2);
+    assert.ok(sr.y + sr.h <= 1080 + 1e-2);
   });
 });

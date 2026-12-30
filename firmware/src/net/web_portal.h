@@ -120,6 +120,7 @@ void pumpHttp() { server_.handleClientFast(); }
     void pushUsbMirrorNow(uint32_t nowMs) { usbBridge_.pushIfChanged(vfd_, nowMs); }
     size_t formatStatusJson(char* dst, size_t cap);
     void handleUsbSetKv(const char* kvStr, char* ackOut, size_t ackCap);
+    void refreshClipCache();
     // FW-26: lightweight rolling 2s loop latency breakdown exposed on /api/status
     struct LoopTelemetry {
         uint32_t loopMaxMs = 0;
@@ -156,6 +157,32 @@ private:
     void triggerWeatherFetch(bool geocodeCity);
     void invalidateAndRefreshWeather(bool needGeo);
     static void weatherTaskEntry(void* arg);
+    struct SettingApplyState {
+        bool wifiChanged = false;
+        bool wxChanged = false;
+        bool wxCityChanged = false;
+        bool wxGotCoords = false;
+        bool wxGotLocId = false;
+        bool pushManualB = false;
+        uint16_t manualBVal = 0;
+        bool autoBWas = false;
+        bool allowEmptyCreds = true;
+        bool requireNonZeroWxRefresh = false;
+        uint16_t applied = 0;
+    };
+    bool applyCommonSettingKv(const char* key, const char* val, SettingApplyState& st);
+    void handleFx();
+    void handleEarthClouds();
+    void handleCanvasFrame();
+    void handleCanvasRelease();
+    void handleInputEvents();
+    void handlePluginSlotGet();
+    void handlePluginSlotLaunch();
+    void handlePluginSlotErase();
+    void handlePluginSlotUploadDone();
+    void handlePluginSlotUploadData();
+    void handleOtaUploadDone();
+    void handleOtaUploadData();
     void handleSettings();
     void handleWifi();
     void handleWifiScan();
@@ -175,7 +202,7 @@ private:
     void handleFontUploadDone();
     void handleUploadData();
     void handleUploadDone();
-    void refreshClipCache();
+    void handleVideoDelete();
     void pollWifiAndNtp(uint32_t nowMs);
     void applyStagedWeather(uint32_t nowMs);
     void applyOfflineWeatherCache(uint32_t nowMs);
@@ -220,7 +247,15 @@ private:
     File fontUpFile_;
     bool fontUpOk_ = false;
     size_t fontUpBytes_ = 0;
+    struct ClipMeta {
+        String path;
+        uint32_t size = 0;
+        bool v2 = false;
+    };
     std::vector<String> cachedClips_;
+    std::vector<ClipMeta> cachedClipMeta_;
+    uint32_t cachedLfsFree_ = 0;
+    uint32_t cachedLfsTotal_ = 0;
 
     // Core 0 <-> Core 1 thread-safe weather staging (eliminates NVS/float races & stale writes)
     struct StagedWeather {

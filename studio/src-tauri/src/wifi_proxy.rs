@@ -1,64 +1,11 @@
 use crate::flash_native::{extract_ota_app_image, resolve_flasher_dir, sha256_prefix16};
+pub use crate::http_util::{is_safe_vfd_host, normalize_vfd_host, shared_http_client};
 use base64::Engine;
 use reqwest::multipart::{Form, Part};
 use serde::Serialize;
 use std::fs;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-
-/// Strict allow-list matching Studio's Vite proxy `SAFE_HOST_RE`:
-/// localhost, 127.x, 10.x, 192.168.x, 172.16..31.x, or mDNS *.local (optional :port).
-pub fn is_safe_vfd_host(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.is_empty() || s.contains('/') || s.contains('@') || s.contains('?') || s.contains('#') {
-        return false;
-    }
-    let (host, port_opt) = match s.rsplit_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (s, None),
-    };
-    if let Some(p) = port_opt {
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        let Ok(n) = p.parse::<u16>() else {
-            return false;
-        };
-        if n == 0 {
-            return false;
-        }
-    }
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    if let Some(prefix) = host.strip_suffix(".local") {
-        return !prefix.is_empty()
-            && prefix
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    }
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() != 4 {
-        return false;
-    }
-    let mut octs = [0u8; 4];
-    for (i, part) in parts.iter().enumerate() {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        let Ok(v) = part.parse::<u8>() else {
-            return false;
-        };
-        octs[i] = v;
-    }
-    match octs {
-        [127, _, _, _] => true,
-        [10, _, _, _] => true,
-        [192, 168, _, _] => true,
-        [172, b, _, _] if (16..=31).contains(&b) => true,
-        _ => false,
-    }
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,12 +23,8 @@ pub async fn vfd_http_request(
     body: Option<String>,
     content_type: Option<String>,
 ) -> Result<ProxyResponse, String> {
-    let clean_target = target
-        .trim()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/');
-    if !is_safe_vfd_host(clean_target) {
+    let clean_target = normalize_vfd_host(&target);
+    if !is_safe_vfd_host(&clean_target) {
         return Err(format!("非法目标主机（仅允许内网 IP / localhost / .local）: {clean_target}"));
     }
     let clean_path = if path.starts_with('/') {
@@ -90,10 +33,7 @@ pub async fn vfd_http_request(
         format!("/{path}")
     };
     let url = format!("http://{clean_target}{clean_path}");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
+    let client = shared_http_client();
 
     let verb = method.unwrap_or_else(|| "GET".to_string()).to_uppercase();
     let mut req = match verb.as_str() {
@@ -101,7 +41,8 @@ pub async fn vfd_http_request(
         "PUT" => client.put(&url),
         "DELETE" => client.delete(&url),
         _ => client.get(&url),
-    };
+    }
+    .timeout(Duration::from_secs(10));
     if let Some(ct) = content_type {
         req = req.header("Content-Type", ct);
     }
@@ -137,24 +78,17 @@ pub async fn vfd_http_screen(
     target: String,
     seq: Option<u32>,
 ) -> Result<ScreenFrameResponse, String> {
-    let clean_target = target
-        .trim()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/');
-    if !is_safe_vfd_host(clean_target) {
+    let clean_target = normalize_vfd_host(&target);
+    if !is_safe_vfd_host(&clean_target) {
         return Err(format!("非法目标主机: {clean_target}"));
     }
     let url = match seq {
         Some(s) => format!("http://{clean_target}/api/screen?seq={s}"),
         None => format!("http://{clean_target}/api/screen"),
     };
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
-    let res = client
+    let res = shared_http_client()
         .get(&url)
+        .timeout(Duration::from_secs(3))
         .send()
         .await
         .map_err(|e| format!("无法获取屏幕帧 ({clean_target}): {e}"))?;
@@ -199,12 +133,8 @@ pub async fn vfd_upload_file(
     file_name: String,
     bytes_b64: String,
 ) -> Result<ProxyResponse, String> {
-    let clean_target = target
-        .trim()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/');
-    if !is_safe_vfd_host(clean_target) {
+    let clean_target = normalize_vfd_host(&target);
+    if !is_safe_vfd_host(&clean_target) {
         return Err(format!("非法目标主机: {clean_target}"));
     }
     let raw = base64::engine::general_purpose::STANDARD
@@ -219,12 +149,9 @@ pub async fn vfd_upload_file(
     let part = Part::bytes(raw).file_name(file_name);
     let form = Form::new().part(field_name, part);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
-    let res = client
+    let res = shared_http_client()
         .post(&url)
+        .timeout(Duration::from_secs(120))
         .multipart(form)
         .send()
         .await
@@ -275,12 +202,8 @@ async fn send_ota_app_bytes(
     file_name: &str,
     app: &AppHandle,
 ) -> Result<WifiOtaResult, String> {
-    let clean_target = target
-        .trim()
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .trim_end_matches('/');
-    if !is_safe_vfd_host(clean_target) {
+    let clean_target = normalize_vfd_host(target);
+    if !is_safe_vfd_host(&clean_target) {
         return Err(format!("非法目标主机: {clean_target}"));
     }
     emit_ota_prog(app, "slicing", 15, "正在校验镜像并提取纯 App 固件段...");
@@ -297,12 +220,9 @@ async fn send_ota_app_bytes(
     let url = format!("http://{clean_target}/api/ota/upload");
     let part = Part::bytes(app_bytes).file_name(file_name.to_string());
     let form = Form::new().part("firmware", part);
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
-    let res = client
+    let res = shared_http_client()
         .post(&url)
+        .timeout(Duration::from_secs(120))
         .multipart(form)
         .send()
         .await

@@ -5,9 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "drivers/gfx_canvas.h"
-#if defined(ESP32)
-#include <esp_heap_caps.h>
-#endif
+#include "utils/psram_alloc.h"
 
 // ============================================================================
 // #V12-A: External 2-bit 4-level Canvas Takeover + 16-slot Input Event Ring
@@ -32,12 +30,7 @@ public:
 
     bool ensureBuf() {
         if (buf_) return true;
-#if defined(ESP32)
-        buf_ = static_cast<uint8_t*>(heap_caps_malloc(GRAY2_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!buf_) buf_ = static_cast<uint8_t*>(malloc(GRAY2_BYTES));
-#else
-        buf_ = static_cast<uint8_t*>(malloc(GRAY2_BYTES));
-#endif
+        buf_ = static_cast<uint8_t*>(allocPsramOrDram(GRAY2_BYTES));
         if (buf_) memset(buf_, 0, GRAY2_BYTES);
         return buf_ != nullptr;
     }

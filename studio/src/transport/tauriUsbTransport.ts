@@ -1,5 +1,6 @@
 import { VmStreamDecoder } from './codec.ts';
 import { tauriInvoke } from './tauriEnv.ts';
+import { dispatchUsbPostApi } from './usbApiMapper.ts';
 import type {
   DeviceStatus,
   DeviceTransport,
@@ -164,43 +165,16 @@ export class TauriUsbTransport implements DeviceTransport {
   }
 
   async postApi(path: string, params: Record<string, string | number | boolean>): Promise<string> {
-    if (path === '/api/control') {
-      if ('app' in params) await this.sendCmd(`A:${params.app}`);
-      if ('bootIntro' in params) await this.sendCmd('B:1');
-      if ('wakeFx' in params) await this.sendCmd('W:1');
-      if ('uiTheme' in params) await this.sendCmd(`T:${params.uiTheme}`);
-      if ('lang' in params) await this.sendCmd(`L:${params.lang}`);
-      if ('grayMode' in params) await this.sendCmd(`G:${params.grayMode}`);
-      return 'OK';
-    }
-    if (path.startsWith('/api/card')) {
-      const m = path.match(/^\/api\/card\/([0-3])$/);
-      const slot = m ? Number(m[1]) : Number(params.slot ?? 0);
-      if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
-        throw new Error('无效的摘要卡槽号 (0..3)');
-      }
-      const title = String(params.title ?? '').replace(/\|/g, ' ');
-      const value = String(params.value ?? '').replace(/\|/g, ' ');
-      const sub = String(params.sub ?? '').replace(/\|/g, ' ');
-      const qs = new URLSearchParams();
-      qs.set(`card${slot}`, `${title}|${value}|${sub}`);
-      const ack = await tauriInvoke<string>('usb_set_kv', { kv: qs.toString() });
-      if (ack.startsWith('ERR_')) throw new Error(`设备拒绝保存卡片: ${ack}`);
-      return ack;
-    }
-    if (path === '/api/settings' || path === '/api/wifi') {
-      const qs = new URLSearchParams();
-      for (const [k, v] of Object.entries(params)) {
-        if (path === '/api/wifi' && k === 'ssid') qs.set('wifiSsid', String(v));
-        else if (path === '/api/wifi' && k === 'pass') qs.set('wifiPass', String(v));
-        else qs.set(k, String(v));
-      }
-      const ack = await tauriInvoke<string>('usb_set_kv', { kv: qs.toString() });
-      if (ack.startsWith('ERR_')) throw new Error(`设备拒绝设置: ${ack}`);
-      this.emitLog(`[USB SET_KV] ${qs.toString().replace(/wifiPass=[^&]*/g, 'wifiPass=***')} -> ${ack}`);
-      return ack;
-    }
-    throw new Error(`USB 直连暂不支持端点 ${path}，请切至 Wi-Fi 模式`);
+    return await dispatchUsbPostApi(
+      path,
+      params,
+      {
+        sendCmd: (cmd) => this.sendCmd(cmd),
+        sendSetKv: (kv) => tauriInvoke<string>('usb_set_kv', { kv }),
+        emitLog: (line) => this.emitLog(line),
+      },
+      `USB 直连暂不支持端点 ${path}，请切至 Wi-Fi 模式`,
+    );
   }
 
   async uploadFile(path: string, file: File): Promise<string> {

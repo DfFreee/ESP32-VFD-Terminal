@@ -152,11 +152,6 @@ def sanitize_notify_text(text):
 
 
 def effective_notify_fields(source, title, body, priority=0, melody=0):
-    def clamp_int(v, lo, hi, default=0):
-        try:
-            return max(lo, min(hi, int(v)))
-        except Exception:
-            return default
     source = sanitize_notify_text(source)
     title = sanitize_notify_text(title)
     body = sanitize_notify_text(body)
@@ -183,40 +178,22 @@ def base_url(vfd_ip_or_url):
     return s.rstrip("/")
 
 
-def post_form(vfd_ip_or_url, path, fields, timeout=3.0):
-    """POST application/x-www-form-urlencoded to the ESP32 (firmware-compatible fields)."""
-    url = base_url(vfd_ip_or_url) + path
-    # FW-COMP-03 fallback: clean notify text fields before every push (all callers)
-    if isinstance(fields, dict) and any(k in fields for k in ("source", "title", "body")):
-        fields = dict(fields)
-        for k in ("source", "title", "body"):
-            if k in fields:
-                fields[k] = sanitize_notify_text(fields[k])
-    data = urllib.parse.urlencode(fields).encode("utf-8")
-    # FW-COMP-04: VFD is local/LAN -> bypass any HTTP_PROXY env (vfd.local is not in NO_PROXY);
-    # also retry transient Windows WSAEACCES WinError 10013 socket bursts (ephemeral port/WFP hiccup).
+def _open_with_10013_retry(req, timeout, return_http_error=False):
+    # FW-COMP-04: bypass HTTP_PROXY env and retry transient WinError 10013 socket bursts.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     attempts = 16
     for attempt in range(attempts):
-        req = urllib.request.Request(
-            url,
-            data=data,
-            method="POST",
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "User-Agent": "GP1247AI-Companion/1.0",
-            },
-        )
         try:
             with opener.open(req, timeout=timeout) as resp:
-                text = resp.read().decode("utf-8", "replace")
-                return resp.status, text
+                return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
-            try:
-                body = e.read().decode("utf-8", "replace")
-            except Exception:
-                body = ""
-            return e.code, body
+            if return_http_error:
+                try:
+                    body = e.read().decode("utf-8", "replace")
+                except Exception:
+                    body = ""
+                return e.code, body
+            raise
         except Exception as e:
             reason = getattr(e, "reason", e)
             is_10013 = (getattr(reason, "winerror", None) == 10013) or ("10013" in str(reason)) or ("WinError 10013" in str(e))
@@ -224,6 +201,27 @@ def post_form(vfd_ip_or_url, path, fields, timeout=3.0):
                 time.sleep(0.04)
                 continue
             raise
+
+
+def post_form(vfd_ip_or_url, path, fields, timeout=3.0):
+    """POST application/x-www-form-urlencoded to the ESP32 (firmware-compatible fields)."""
+    url = base_url(vfd_ip_or_url) + path
+    if isinstance(fields, dict) and any(k in fields for k in ("source", "title", "body")):
+        fields = dict(fields)
+        for k in ("source", "title", "body"):
+            if k in fields:
+                fields[k] = sanitize_notify_text(fields[k])
+    data = urllib.parse.urlencode(fields).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "GP1247AI-Companion/1.0",
+        },
+    )
+    return _open_with_10013_retry(req, timeout=timeout, return_http_error=True)
 
 
 def fetch_url_response(dorm_cfg, timeout=8.0):
@@ -259,21 +257,8 @@ def fetch_url_response(dorm_cfg, timeout=8.0):
         if isinstance(body_obj, dict) and body_obj:
             q = urllib.parse.urlencode({k: "" if v is None else v for k, v in body_obj.items()})
             url = url + ("&" if "?" in url else "?") + q
-    # FW-COMP-04: bypass HTTP_PROXY env and retry transient WinError 10013 socket bursts
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    attempts = 16
-    for attempt in range(attempts):
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
-        try:
-            with opener.open(req, timeout=timeout) as resp:
-                return resp.status, resp.read().decode("utf-8", "replace")
-        except Exception as e:
-            reason = getattr(e, "reason", e)
-            is_10013 = (getattr(reason, "winerror", None) == 10013) or ("10013" in str(reason)) or ("WinError 10013" in str(e))
-            if is_10013 and attempt < attempts - 1:
-                time.sleep(0.04)
-                continue
-            raise
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    return _open_with_10013_retry(req, timeout=timeout, return_http_error=False)
 
 
 def parse_balance(response_text, dorm_cfg):

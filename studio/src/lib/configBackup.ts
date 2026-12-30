@@ -56,7 +56,6 @@ const FORBIDDEN_SECRET_KEYS = ['wifiPass', 'pass', 'qwKey', 'apiKey', 'password'
  * NEVER exports Wi-Fi passwords or QWeather API keys!
  */
 export function buildConfigBackup(status: DeviceStatus): ConfigBackupPayload {
-  const s = status as DeviceStatus & Record<string, unknown>;
   const payload: ConfigBackupPayload = {
     schema: CONFIG_BACKUP_SCHEMA,
     sanitized: true,
@@ -92,9 +91,9 @@ export function buildConfigBackup(status: DeviceStatus): ConfigBackupPayload {
       qwLocId: status.qwLocId,
       biliEnabled: status.bili?.enabled,
       biliUid: status.bili?.uid,
-      ahtAutoComp: typeof s.ahtAutoComp === 'number' ? s.ahtAutoComp : undefined,
-      ahtTempOff: typeof s.ahtTempOff === 'number' ? s.ahtTempOff : undefined,
-      ahtRhOff: typeof s.ahtRhOff === 'number' ? s.ahtRhOff : undefined,
+      ahtAutoComp: status.ahtAutoComp,
+      ahtTempOff: status.ahtTempOff,
+      ahtRhOff: status.ahtRhOff,
     },
     cards: Array.isArray(status.cards)
       ? status.cards.slice(0, 4).map((c: SummaryCardItem) => ({

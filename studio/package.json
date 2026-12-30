@@ -1,7 +1,7 @@
 {
   "name": "gp1247ai-studio",
   "private": false,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Open-source unified React + TypeScript control console for the GP1247AI VFD Desktop Terminal (Wi-Fi WS + Web Serial USB dual transport, ready for Tauri v2).",
   "license": "MIT",
   "type": "module",

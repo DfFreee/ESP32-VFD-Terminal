@@ -42,10 +42,6 @@ public:
     using ShortEmpFn = void (*)(float strength);
     static void setShortEmpTrigger(ShortEmpFn fn) { shortEmpFn_ = fn; }
     static ShortEmpFn shortEmpFn_;
-    // #FW-44: rising-edge callback when PC monitor transitions offline -> online while on Clock
-    using PcAutoDashFn = void (*)(void);
-    static void setPcAutoDashCallback(PcAutoDashFn fn) { pcAutoDashFn_ = fn; }
-    static PcAutoDashFn pcAutoDashFn_;
     // #FW-44: exact single-digit bounding box registered each frame for strict aging isolation
     struct DigitRect {
         int16_t x0 = -1, y0 = -1, x1 = -1, y1 = -1;
@@ -113,7 +109,6 @@ private:
     void probeSnowRoof(const HeroLayout& L, const uint8_t digits[4]);
     void spawnSnowSlide(uint8_t idx);
     void stepWeatherFx(float dt, uint8_t wmo, uint8_t bft, bool demoThunder, uint32_t nowMs);
-    void drawWeatherBackdrop(GfxCanvas& gfx, uint8_t wmo, bool isDay, uint8_t bft, uint32_t nowMs, int shiftX, int shiftY);
     void drawWeatherParticles(GfxCanvas& gfx, uint8_t wmo, uint8_t bft, uint32_t nowMs);
     // V3.8.30 P1-2: lightning bolt + impact sparks, decoupled from the weather-demo gate.
     void drawLightningBolt(GfxCanvas& gfx, uint32_t boltElMs) const;
@@ -121,25 +116,7 @@ private:
     float queryEmpSeverity(int idx, bool tubeFxEnabled, uint32_t boltElMs) const;
     void queryEmpTubeState(uint32_t boltElMs, float severity, bool& outDropOff, bool& outCoreOnly) const;
     void evalDigitTubeFx(int idx, bool tubeFxEnabled, uint32_t boltElMs, bool& outDropOff, bool& outCoreOnly) const;
-    void renderCarDeckStyle(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,
-                            uint8_t effWmo, float effTemp, uint8_t effHum, uint8_t effBft,
-                            const uint8_t nextD[6], const char* ampm, bool colonOn,
-                            int shiftX, int shiftY, uint32_t tremorTick, uint32_t boltElMs, uint32_t nowMs);
 
-    // FW-12: Giant Minimal centered layout + render helpers
-    struct GiantLayout {
-        int boxX[6]{};
-        int boxW[6]{};
-        int colonX = 0;
-        int colonW = 0;
-        int secX = 0;
-        int secY = 0;
-        int secW[2]{};
-        int timeEnd = 0;
-        int y = 5;
-        int height = 46;
-    };
-    void buildGiantLayout(const uint8_t digits[6], int shiftX, int shiftY, GiantLayout& out) const;
     void renderGiantMinimal(GfxCanvas& gfx, const SensorSnapshot& snap, const DeviceSettings& cfg,
                             uint8_t effWmo, bool effDay, float effTemp, uint8_t effHum, uint8_t effBft,
                             const uint8_t nextD[6], const float prog[6], bool colonOn, const char* ampm,
@@ -184,26 +161,12 @@ private:
     static uint8_t kmhToBeaufort(float kmh);
     static float computeRainSlant(uint8_t rTier, uint8_t bft);
     static void drawSpriteWithRim(GfxCanvas& gfx, int cx, int cy, const int8_t* pts, int count);
-    static void drawSubtleLeftHint(GfxCanvas& gfx, int x, int y);
     void tremorOffset(uint32_t frameTick, uint8_t elemId, int elemX, uint32_t boltElMs, int& dx, int& dy) const;
 
     uint8_t prevDigits_[6]{};
     uint8_t curDigits_[6]{};
     uint32_t animStartMs_[6]{};
     bool digitsPrimed_ = false;
-    // FW-22 Rhine RL-01 continuous motion state
-    float    rl01Slx_ = 0.0f;
-    bool     rl01SlxPrimed_ = false;
-    float    rl01TickPos_ = 0.0f;
-    float    rl01TickFrom_ = 0.0f;
-    float    rl01TickTo_ = 0.0f;
-    uint32_t rl01TickStartMs_ = 0;
-    bool     rl01TickPrimed_ = false;
-    uint8_t  rl01TickLastActive_ = 255;
-    // FW-17B Lone theme rolling digits (260ms upward mechanical roll, silent first init)
-    uint32_t rollStartMs_[6]{};
-    bool loneRollPrimed_ = false;
-    uint32_t fastFrameMs_ = 100;
 
     bool fxSeeded_ = false;
     uint32_t lastFxMs_ = 0;
@@ -226,7 +189,6 @@ private:
     int8_t empTarget_ = -1; // -1=none, 0..3=HHMM, 4..5=SS, 6=colon, 7=left text
     uint8_t tempBadgeDial_ = 0;        // FW-09: OK_SHORT dual dial (0=pure, 1=temp micro-badge)
     uint8_t runtimeWxDemo_ = 0;        // #FW-39: runtime-only weather preview (0=off/live, no NVS write)
-    bool pcWasConnected_ = false;      // #FW-44: rising-edge offline->online auto-jump to 3/3 dashboard
     uint32_t lastEmpBoltMs_ = 0;       // #FW-44: deduplicate one short EMP per lightning strike
     DigitRect agingDigitRect_{};       // #FW-44: exact single big-digit box for isolated ballast aging
     uint8_t lastSecSeen_ = 255;        // #FW-39: 60FPS smooth 60s ring sub-second anchor

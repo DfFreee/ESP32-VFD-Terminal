@@ -52,13 +52,7 @@ interface LocalCompanionStatus {
   services: Record<'pcmon' | 'audio' | 'lyrics' | 'notify', LocalServiceState>;
 }
 
-function fmtSec(sec?: number): string {
-  const s = Math.max(0, Math.floor(sec ?? 0));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
-}
-
+import { fmtMmSs as fmtSec } from '../lib/format';
 export function CompanionView({ status, defaultHost = 'vfd.local', onPostApi }: CompanionViewProps) {
   const [localSt, setLocalSt] = useState<LocalCompanionStatus | null>(null);
   const [localOnline, setLocalOnline] = useState(false);

@@ -62,10 +62,7 @@ public:
     // buzzer arc one-shots terminate on time instead of sticking until loop().
     void setTickCallback(TickCb cb) { tickCb_ = cb; }
 
-    // 1. 3+1 Staggered Cold-Start Boot Splash (replaces static renderBootSplash in setup())
-    void playBootColdStart(VfdGp1247& vfd, GfxCanvas& gfx, const DeviceSettings& cfg, const SensorSnapshot& snap);
-
-    // 2. P0-2 Pure Hardware 3-Byte Anode Brightness Afterglow Sleep Decay (Scheme A, extended smooth tail)
+    // 1. P0-2 Pure Hardware 3-Byte Anode Brightness Afterglow Sleep Decay (Scheme A, extended smooth tail)
     //    Invoked right before vfd.setPower(false). Touches ZERO pixels and keeps GRAM intact.
     void playSleepTransition(VfdGp1247& vfd, uint8_t sleepStyle, uint8_t curBri, bool fxEnabled);
 
@@ -118,9 +115,6 @@ private:
     }
 
     static uint8_t clampBri(int v);
-    static void renderBootFrame(GfxCanvas& gfx, const DeviceSettings& cfg, const SensorSnapshot& snap,
-                                uint8_t displayBri, bool showFrame, uint8_t titleStage,
-                                uint8_t diagLines, bool showStubbornTail);
 
     // ---- R2 ignition zone state machine (per zone, ~36 bytes of POD) ----
     struct ActiveZone {
@@ -147,7 +141,6 @@ private:
     static constexpr uint16_t MIN_FRAME_GRAY_MS = 16; // FW-37: 60FPS true 4-level cold-cathode ignition
 
     uint32_t wakeRand(uint8_t zoneIdx, uint16_t salt) const;
-    void     waitTick(uint16_t ms);
     void     buildZone(uint8_t idx, const WakeZone& def, uint16_t totalMs, uint8_t fastMode);
     uint8_t  evaluateZone(uint8_t idx, ActiveZone& z, uint16_t t);
     void     composeZones(GfxCanvas& gfx);

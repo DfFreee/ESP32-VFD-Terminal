@@ -22,6 +22,18 @@ import type { DeviceStatus, TransportMode, VfdFramePacket } from '../transport/t
 import { InfoTip } from '../components/InfoTip';
 import { VfdMirrorCanvas, type MirrorStats } from '../components/VfdMirrorCanvas';
 
+const WX_DEMO_ITEMS: Array<{ key: string; label: string }> = [
+  { key: 'sunny', label: '晴天日晕' },
+  { key: 'cloudy', label: '多云体积云' },
+  { key: 'overcast', label: '阴天厚云' },
+  { key: 'light_rain', label: '小雨' },
+  { key: 'storm', label: '暴雨雷暴' },
+  { key: 'light_snow', label: '小雪' },
+  { key: 'heavy_snow', label: '大雪积雪' },
+  { key: 'fog', label: '大雾柔光' },
+  { key: 'clear_night', label: '晴夜弯月' },
+];
+
 interface DashboardViewProps {
   status: DeviceStatus | null;
   connected: boolean;
@@ -65,17 +77,6 @@ export function DashboardView({
   const isGray4 = status?.grayMode !== undefined ? status.grayMode !== 0 : Boolean(mirrorStats.isGray2);
   const bamHzNum = status?.bamHz && status.bamHz > 0 ? Math.round(status.bamHz) : 75;
   const activeWxKey = status?.wxDemoKey ?? wxPreview;
-  const WX_DEMO_ITEMS: Array<{ key: string; label: string }> = [
-    { key: 'sunny', label: '晴天日晕' },
-    { key: 'cloudy', label: '多云体积云' },
-    { key: 'overcast', label: '阴天厚云' },
-    { key: 'light_rain', label: '小雨' },
-    { key: 'storm', label: '暴雨雷暴' },
-    { key: 'light_snow', label: '小雪' },
-    { key: 'heavy_snow', label: '大雪积雪' },
-    { key: 'fog', label: '大雾柔光' },
-    { key: 'clear_night', label: '晴夜弯月' },
-  ];
   const triggerWxDemo = (key: string, label: string) => {
     setWxPreview(key);
     fire(`WXDEMO:${key}`, key === 'off' ? '已恢复真实天气' : `天气试播：${label}`);

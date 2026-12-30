@@ -69,7 +69,7 @@ Everything — schematics/PCB, dual-layer acrylic & 3D-printed enclosure, ESP32-
 - **PC Telemetry Monitor**: Displays CPU, GPU, and RAM utilization, real hardware temperatures, fan RPM, history sparklines, and dual upload/download network speed charts.
 - **Desktop Notification Forwarding**: Mirrors selected Windows toast notifications or script alerts directly onto the VFD with customizable alert tones.
 
-### 3. Desktop Control App: GP1247AI Studio (`v1.2.2`)
+### 3. Desktop Control App: GP1247AI Studio (`v1.2.3`)
 - **Dual-Mode USB / Wi-Fi Connection**: Plug in USB for zero-prompt **60FPS 4-level grayscale live screen mirroring** and mouse remote control, or connect over Wi-Fi with built-in automatic LAN device discovery.
 - **All-in-One Control**: Drag-and-drop menu ordering, theme & grayscale/1-bit hot switching, city weather search, custom card & to-do management, 9-channel buzzer switches, companion service toggles, sensor/radar tuning, JSON backup/restore, local MP4-to-`.vfdv` conversion, and **one-click USB firmware flashing** (preserving Wi-Fi & personal settings by default).
 - **Three-Tier Open Plugin Ecosystem**:
@@ -134,7 +134,7 @@ Planned revisions build directly on PCB1 V2.2 to address two practical desktop p
 ## Quick Start
 
 1. **Build & Solder**: Open [ProPrj_GP1247AI_VFD_V2.2.epro2](hardware/eda/ProPrj_GP1247AI_VFD_V2.2.epro2) to export Gerbers, source parts from [BOM_GP1247AI_PCB1_V2.2.xlsx](hardware/bom/BOM_GP1247AI_PCB1_V2.2.xlsx), and use `Interactive_BOM_PCB1_V2.2.zip` from **Releases** while soldering. Verify all power rails before soldering the GP1247AI glass.
-2. **Flash & Launch Studio**: Download **`GP1247AI_Studio_Portable_v1.2.2.zip`** from **Releases**, extract it, and double-click **`GP1247AI_Studio.exe`**.
+2. **Flash & Launch Studio**: Download **`GP1247AI_Studio_Portable_v1.2.3.zip`** from **Releases**, extract it, and double-click **`GP1247AI_Studio.exe`**.
    - The portable package already bundles `VFD_Terminal_V4.0_GP1247AI_N16R8_full.bin` and `esptool.exe` under `resources/flasher/`. Standalone `VFD_Flasher.exe` is also available in Releases.
    - Choose full write for blank chips; future upgrades preserve Wi-Fi, weather, cards, and 9-channel buzzer settings by default.
 3. **Upload Extended CJK Font (Recommended)**: Download **`cn10_gb2312.bin`** (25,000+ pixel glyphs) from **Releases** and upload it from **Flash & Video** in Studio.

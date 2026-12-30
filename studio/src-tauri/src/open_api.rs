@@ -1,8 +1,7 @@
+use crate::http_util::{is_safe_vfd_host, pct_encode, shared_http_client};
 use crate::usb_native::UsbManager;
-use crate::wifi_proxy::is_safe_vfd_host;
 use base64::Engine;
 use chrono::Local;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -230,7 +229,7 @@ pub fn build_openapi_spec(port: u16) -> serde_json::Value {
         "openapi": "3.0.3",
         "info": {
             "title": "GP1247AI Studio Local Open API",
-            "version": "1.2.1",
+            "version": env!("CARGO_PKG_VERSION"),
             "description": "Local loopback API (127.0.0.1) to control GP1247AI VFD Terminal transparently over Wi-Fi or USB."
         },
         "servers": [{ "url": format!("http://127.0.0.1:{port}") }],
@@ -347,28 +346,17 @@ async fn write_http_json(stream: &mut TcpStream, code: u16, reason: &str, body: 
 }
 
 fn url_enc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() * 2);
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    pct_encode(s)
 }
 
 async fn forward_wifi_form(host: &str, path: &str, form_body: &str) -> Result<(u16, String), String> {
     if !is_safe_vfd_host(host) {
         return Err(format!("非法主机地址: {host}"));
     }
-    let client = Client::builder()
-        .timeout(Duration::from_secs(6))
-        .build()
-        .map_err(|e| e.to_string())?;
     let url = format!("http://{host}{path}");
-    let res = client
+    let res = shared_http_client()
         .post(&url)
+        .timeout(Duration::from_secs(6))
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(form_body.to_string())
         .send()
@@ -509,7 +497,7 @@ async fn handle_conn(
             let connected = t_mode == "usb" || t_mode == "wifi";
             let j = serde_json::json!({
                 "ok": true,
-                "studioVersion": "1.2.1",
+                "studioVersion": env!("CARGO_PKG_VERSION"),
                 "transportMode": t_mode,
                 "connected": connected,
                 "host": wifi_host
@@ -526,16 +514,13 @@ async fn handle_conn(
                     Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e}).to_string(), e),
                 }
             } else if is_safe_vfd_host(&wifi_host) {
-                match Client::builder().timeout(Duration::from_secs(4)).build() {
-                    Ok(c) => match c.get(format!("http://{wifi_host}/api/status")).send().await {
-                        Ok(r) if r.status().is_success() => {
-                            let txt = r.text().await.unwrap_or_default();
-                            (200, "OK", txt, "via wifi".to_string())
-                        }
-                        Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_http_err"}"#.to_string(), "http err".to_string()),
-                        Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
-                    },
-                    Err(e) => (500, "Internal Server Error", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "client err".to_string()),
+                match shared_http_client().get(format!("http://{wifi_host}/api/status")).timeout(Duration::from_secs(4)).send().await {
+                    Ok(r) if r.status().is_success() => {
+                        let txt = r.text().await.unwrap_or_default();
+                        (200, "OK", txt, "via wifi".to_string())
+                    }
+                    Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_http_err"}"#.to_string(), "http err".to_string()),
+                    Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
                 }
             } else {
                 (503, "Service Unavailable", r#"{"ok":false,"err":"disconnected"}"#.to_string(), "disconnected".to_string())
@@ -665,21 +650,20 @@ async fn handle_conn(
                     Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e}).to_string(), e),
                 },
                 Ok(gray2) if is_safe_vfd_host(&wifi_host) => {
-                    match Client::builder().timeout(Duration::from_secs(3)).build() {
-                        Ok(c) => match c.post(format!("http://{wifi_host}/api/canvas/frame"))
-                            .header("Content-Type", "application/octet-stream")
-                            .body(gray2)
-                            .send()
-                            .await
-                        {
-                            Ok(r) if r.status().is_success() => {
-                                let txt = r.text().await.unwrap_or_else(|_| r#"{"ok":true}"#.to_string());
-                                (200, "OK", txt, "4048B wifi".to_string())
-                            }
-                            Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_canvas_err"}"#.to_string(), "http err".to_string()),
-                            Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
-                        },
-                        Err(e) => (500, "Internal Server Error", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "client err".to_string()),
+                    match shared_http_client()
+                        .post(format!("http://{wifi_host}/api/canvas/frame"))
+                        .timeout(Duration::from_secs(3))
+                        .header("Content-Type", "application/octet-stream")
+                        .body(gray2)
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {
+                            let txt = r.text().await.unwrap_or_else(|_| r#"{"ok":true}"#.to_string());
+                            (200, "OK", txt, "4048B wifi".to_string())
+                        }
+                        Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_canvas_err"}"#.to_string(), "http err".to_string()),
+                        Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
                     }
                 }
                 Ok(_) => (503, "Service Unavailable", r#"{"ok":false,"err":"disconnected"}"#.to_string(), "disconnected".to_string()),
@@ -713,16 +697,13 @@ async fn handle_conn(
                     Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e}).to_string(), e),
                 }
             } else if is_safe_vfd_host(&wifi_host) {
-                match Client::builder().timeout(Duration::from_secs(2)).build() {
-                    Ok(c) => match c.get(format!("http://{wifi_host}/api/input/events?since={since}")).send().await {
-                        Ok(r) if r.status().is_success() => {
-                            let txt = r.text().await.unwrap_or_default();
-                            (200, "OK", txt, format!("since={since} wifi"))
-                        }
-                        Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_input_err"}"#.to_string(), "http err".to_string()),
-                        Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
-                    },
-                    Err(e) => (500, "Internal Server Error", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "client err".to_string()),
+                match shared_http_client().get(format!("http://{wifi_host}/api/input/events?since={since}")).timeout(Duration::from_secs(2)).send().await {
+                    Ok(r) if r.status().is_success() => {
+                        let txt = r.text().await.unwrap_or_default();
+                        (200, "OK", txt, format!("since={since} wifi"))
+                    }
+                    Ok(r) => (r.status().as_u16(), "Bad Gateway", r#"{"ok":false,"err":"device_input_err"}"#.to_string(), "http err".to_string()),
+                    Err(e) => (503, "Service Unavailable", serde_json::json!({"ok":false,"err":e.to_string()}).to_string(), "offline".to_string()),
                 }
             } else {
                 (503, "Service Unavailable", r#"{"ok":false,"err":"disconnected"}"#.to_string(), "disconnected".to_string())

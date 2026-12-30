@@ -7,9 +7,7 @@
 #include <algorithm>
 #include "drivers/gfx_canvas.h"
 #include "assets/earth_horizon_assets.h"
-#if defined(ESP32)
-#include <esp_heap_caps.h>
-#endif
+#include "utils/psram_alloc.h"
 
 // ============================================================================
 // GP1247AI #FW-45 Geostationary Satellite Earth Horizon Renderer
@@ -51,12 +49,7 @@ public:
     bool setLiveClouds(const uint8_t* data, size_t len, uint32_t nowMs) {
         if (!data || len != LIVE_CLOUDS_BYTES) return false;
         if (!liveClouds2b_) {
-#if defined(ESP32)
-            liveClouds2b_ = static_cast<uint8_t*>(heap_caps_malloc(LIVE_CLOUDS_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-            if (!liveClouds2b_) liveClouds2b_ = static_cast<uint8_t*>(malloc(LIVE_CLOUDS_BYTES));
-#else
-            liveClouds2b_ = static_cast<uint8_t*>(malloc(LIVE_CLOUDS_BYTES));
-#endif
+            liveClouds2b_ = static_cast<uint8_t*>(allocPsramOrDram(LIVE_CLOUDS_BYTES));
             if (!liveClouds2b_) return false;
         }
         memcpy(liveClouds2b_, data, LIVE_CLOUDS_BYTES);
@@ -91,13 +84,7 @@ public:
                 if (dx * dx + dy2 <= maxR2) count++;
             }
         }
-        const size_t bytes = count * sizeof(LutEntry);
-#if defined(ESP32)
-        lut_ = static_cast<LutEntry*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!lut_) lut_ = static_cast<LutEntry*>(malloc(bytes));
-#else
-        lut_ = static_cast<LutEntry*>(malloc(bytes));
-#endif
+        lut_ = allocPsramOrDramTyped<LutEntry>(count);
         if (!lut_) {
             lutCount_ = 0;
             return;

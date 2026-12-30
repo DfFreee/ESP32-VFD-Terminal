@@ -313,11 +313,7 @@ fn now_epoch_ms() -> u64 {
 }
 
 pub async fn fetch_and_mosaic_clouds() -> Result<([u8; CLOUD_BYTES], CloudSyncStatus), String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(9))
-        .user_agent("GP1247AI-Studio/1.1")
-        .build()
-        .map_err(|e| format!("http client err: {}", e))?;
+    let client = crate::http_util::shared_http_client();
 
     let mut handles = Vec::new();
     for s in SAT_SOURCES {
@@ -326,7 +322,7 @@ pub async fn fetch_and_mosaic_clouds() -> Result<([u8; CLOUD_BYTES], CloudSyncSt
         let url = s.url;
         let style = s.style;
         handles.push(tokio::spawn(async move {
-            let resp = cli.get(url).send().await.ok()?;
+            let resp = cli.get(url).timeout(Duration::from_secs(9)).send().await.ok()?;
             if !resp.status().is_success() {
                 return None;
             }
@@ -406,12 +402,9 @@ pub async fn earth_clouds_sync(
                     return Err(format!("非法设备地址: {}", target_ip));
                 }
                 let url = format!("http://{}/api/earth/clouds", target_ip);
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(6))
-                    .build()
-                    .map_err(|e| format!("push client err: {}", e))?;
-                match client
+                match crate::http_util::shared_http_client()
                     .post(&url)
+                    .timeout(Duration::from_secs(6))
                     .header("Content-Type", "application/octet-stream")
                     .body(packed.to_vec())
                     .send()
