@@ -52,7 +52,7 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-<title>GP1247AI v1.2.1</title>
+<title>GP1247AI v1.2.2</title>
 <style>
 :root{--bg:#090d0e;--card:#12191b;--alt:#0d1315;--bd:#223033;--fg:#eaf7f3;--mu:#8aa39d;--ac:#38e8b8;--acBg:#11362d;--warn:#f5b041;--bad:#ef6461}
 @media(prefers-color-scheme:light){:root{--bg:#f4f7f6;--card:#fff;--alt:#ebf1ef;--bd:#cddad6;--fg:#11211d;--mu:#4f6661;--ac:#0d8a6a;--acBg:#dcf4ed;--warn:#b7730c;--bad:#c0392b}}
@@ -85,7 +85,7 @@ input[type=range]{padding:0;accent-color:var(--ac)}
 </style></head><body>
 <div class="wrap">
   <header>
-    <div class="brand"><span id="dot" class="dot"></span><div><h1>GP1247AI 应急控制台 v1.2.1</h1><div id="hdrSub" class="sub">等待连接设备...</div></div></div>
+    <div class="brand"><span id="dot" class="dot"></span><div><h1>GP1247AI 应急控制台 v1.2.2</h1><div id="hdrSub" class="sub">等待连接设备...</div></div></div>
     <div class="row"><span id="mStat" class="pill">MIRROR --</span><span id="tStat" class="pill">--:--</span></div>
   </header>
 

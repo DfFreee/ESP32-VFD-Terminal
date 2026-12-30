@@ -4,6 +4,9 @@
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
+#include <esp_app_format.h>
 #include <time.h>
 #include <sys/time.h>
 #include <stdlib.h>
@@ -514,6 +517,110 @@ void WebPortal::registerRoutes() {
     server_.on("/api/wifi", HTTP_POST, [this]() { noteHttpActivity(); handleWifi(); });
     server_.on("/api/wifiscan", HTTP_GET, [this]() { noteHttpActivity(); handleWifiScan(); });
     server_.on("/api/ota", HTTP_POST, [this]() { noteHttpActivity(); handleOta(); });
+    // v1.2.2: pure HTTP streaming OTA endpoint on :80 (bypasses firewall blocking :3232, preserves NVS)
+    server_.on(
+        "/api/ota/upload",
+        HTTP_POST,
+        [this]() {
+            noteHttpActivity();
+            if (!otaUpTouched_) {
+                server_.send(400, "application/json", "{\"ok\":false,\"err\":\"no_file\"}");
+                return;
+            }
+            if (otaUpOk_) {
+                const esp_partition_t* nextP = esp_ota_get_boot_partition();
+                const char* nextLbl = (nextP && nextP->label[0]) ? nextP->label : "unknown";
+                char resp[160];
+                snprintf(resp, sizeof(resp),
+                         "{\"ok\":true,\"bytes\":%lu,\"nextPart\":\"%s\",\"rebooting\":true}",
+                         static_cast<unsigned long>(otaUpBytes_), nextLbl);
+                otaUpTouched_ = false;
+                otaUpStarted_ = false;
+                otaUpOk_ = false;
+                server_.send(200, "application/json", resp);
+                uint32_t atMs = millis() + 600UL;
+                if (atMs == 0) atMs = 1UL;
+                pendingRebootAtMs_ = atMs;
+            } else {
+                char resp[160];
+                snprintf(resp, sizeof(resp), "{\"ok\":false,\"err\":\"%s\"}",
+                         (otaUpErr_ && otaUpErr_[0]) ? otaUpErr_ : "ota_failed");
+                otaUpTouched_ = false;
+                otaUpStarted_ = false;
+                otaUpOk_ = false;
+                server_.send(400, "application/json", resp);
+            }
+        },
+        [this]() {
+            HTTPUpload& up = server_.upload();
+            if (up.status == UPLOAD_FILE_START) {
+                if (otaUpStarted_) Update.abort();
+                otaUpTouched_ = true;
+                otaUpStarted_ = false;
+                otaUpOk_ = true;
+                otaUpBytes_ = 0;
+                otaUpErr_ = "";
+                Serial.printf("[OTA-HTTP] Start upload: %s\n", up.filename.c_str());
+            } else if (up.status == UPLOAD_FILE_WRITE) {
+                if (!otaUpOk_ || up.currentSize == 0) return;
+                if (!otaUpStarted_) {
+                    // Reject non-ESP32 images and accidental full.bin (bootloader lacks esp_app_desc_t magic at 0x20)
+                    if (up.buf[0] != 0xE9u) {
+                        otaUpOk_ = false;
+                        otaUpErr_ = "invalid_esp32_magic";
+                        return;
+                    }
+                    if (up.currentSize >= 36u) {
+                        uint32_t appMagic = 0;
+                        memcpy(&appMagic, up.buf + 32, sizeof(appMagic));
+                        if (appMagic != ESP_APP_DESC_MAGIC_WORD) {
+                            otaUpOk_ = false;
+                            otaUpErr_ = "not_app_image_or_full_bin";
+                            return;
+                        }
+                    }
+                    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+                        otaUpOk_ = false;
+                        otaUpErr_ = "update_begin_failed";
+                        Serial.printf("[OTA-HTTP] Update.begin failed: %s\n", Update.errorString());
+                        return;
+                    }
+                    otaUpStarted_ = true;
+                }
+                if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+                    Update.abort();
+                    otaUpStarted_ = false;
+                    otaUpOk_ = false;
+                    otaUpErr_ = "update_write_failed";
+                    Serial.printf("[OTA-HTTP] Update.write failed: %s\n", Update.errorString());
+                    return;
+                }
+                otaUpBytes_ += up.currentSize;
+                yield();
+            } else if (up.status == UPLOAD_FILE_END) {
+                if (otaUpOk_ && otaUpStarted_) {
+                    if (Update.end(true)) {
+                        Serial.printf("[OTA-HTTP] Done: %lu bytes\n", static_cast<unsigned long>(otaUpBytes_));
+                    } else {
+                        Update.abort();
+                        otaUpOk_ = false;
+                        otaUpErr_ = "update_end_failed";
+                        Serial.printf("[OTA-HTTP] Update.end failed: %s\n", Update.errorString());
+                    }
+                } else {
+                    if (otaUpStarted_) Update.abort();
+                    otaUpOk_ = false;
+                    if (!otaUpErr_[0]) otaUpErr_ = "empty_upload";
+                }
+                otaUpStarted_ = false;
+            } else if (up.status == UPLOAD_FILE_ABORTED) {
+                if (otaUpStarted_) Update.abort();
+                otaUpStarted_ = false;
+                otaUpOk_ = false;
+                otaUpErr_ = "upload_aborted";
+                Serial.println("[OTA-HTTP] Upload aborted");
+            }
+        });
     server_.on("/api/todo", HTTP_POST, [this]() { noteHttpActivity(); handleTodo(); });
     server_.on("/api/media", HTTP_POST, [this]() { noteHttpActivity(); handleMedia(); });
     // FW-06 push / cards / remote input / buzzer / radar config APIs
@@ -1131,8 +1238,10 @@ size_t WebPortal::formatStatusJson(char* b, size_t CAP) {
            bStr(extCanvas().isActiveConst(millis())),
            bStr(pInfo.installed));
     appStr(pInfo.installed ? pInfo.name : "");
-    appFmt(",\"otaArmed\":%s,\"bili\":{\"enabled\":%s,\"uid\":",
-           bStr(otaArmed_), bStr(cfg_.biliEnabled));
+    const esp_partition_t* runPart = esp_ota_get_running_partition();
+    const char* runLabel = (runPart && runPart->label[0]) ? runPart->label : "unknown";
+    appFmt(",\"otaArmed\":%s,\"runningPart\":\"%s\",\"bili\":{\"enabled\":%s,\"uid\":",
+           bStr(otaArmed_), runLabel, bStr(cfg_.biliEnabled));
     appStr(cfg_.biliUid);
     appFmt(",\"intervalMin\":%u,\"slot\":%u,\"ok\":%s,\"follower\":%ld,\"delta\":%ld,\"lastSync\":",
            static_cast<unsigned>(cfg_.biliIntervalMin), static_cast<unsigned>(cfg_.biliCardSlot),
@@ -4407,7 +4516,7 @@ void WebPortal::handleUploadDone() {
             VfdvHeader hdr{};
             if (chk.read(reinterpret_cast<uint8_t*>(&hdr), sizeof(hdr)) == sizeof(hdr) &&
                 memcmp(hdr.magic, "VFDV", 4) == 0 &&
-                hdr.version == 1 &&
+                (hdr.version == 1 || (hdr.version == 2 && (hdr.flags & VFDV_FLAG_GRAY4) != 0)) &&
                 hdr.width == BoardPins::VFD_WIDTH &&
                 hdr.height == BoardPins::VFD_HEIGHT &&
                 hdr.fpsNum != 0 && hdr.fpsDen != 0 && hdr.frameCount != 0) {

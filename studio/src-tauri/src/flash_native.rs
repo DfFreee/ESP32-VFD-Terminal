@@ -282,7 +282,24 @@ pub fn plan_full_bin_segments(data: &[u8]) -> Vec<SegmentSpec> {
     segs
 }
 
-fn resolve_flasher_dir() -> Option<PathBuf> {
+/// Extracts a pure ESP32-S3 OTA App image from either a merged `full.bin` (slices from 0x10000)
+/// or an already-standalone `app.bin` (`0xE9` magic, no partition table at 0x8000).
+/// Never allows bootloader bytes to be sent to `/api/ota/upload`.
+pub fn extract_ota_app_image(data: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
+    let info = inspect_bin_bytes(data);
+    if !info.valid {
+        return Err(info.note);
+    }
+    if info.kind == "full" {
+        if data.len() <= 0x10000 + 64 * 1024 || data[0x10000] != 0xE9 {
+            return Err("full.bin 中 0x10000 处缺少有效 App 镜像，已拦截无线 OTA".to_string());
+        }
+        return Ok((data[0x10000..].to_vec(), "sliced_from_full"));
+    }
+    Ok((data.to_vec(), "app_direct"))
+}
+
+pub(crate) fn resolve_flasher_dir() -> Option<PathBuf> {
     let mut cands = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -846,5 +863,45 @@ mod tests {
         let res_bad = inspect_bin_bytes(&bad);
         assert!(!res_bad.valid);
         assert_eq!(res_bad.kind, "invalid");
+    }
+
+    #[test]
+    fn extract_ota_app_image_slices_full_passes_app_and_rejects_invalid() {
+        // 1) Merged full.bin (0x10000 bootloader+part+nvs+boot_app0 + 70KB app0)
+        let mut full = vec![0xAAu8; 0x10000 + 70 * 1024];
+        full[0] = 0xE9;
+        full[0x8000] = 0xAA;
+        full[0x8001] = 0x50;
+        full[0x8002] = 0x01;
+        full[0x8003] = 0x02;
+        full[0x8004..0x8008].copy_from_slice(&0x9000u32.to_le_bytes());
+        full[0x8008..0x800C].copy_from_slice(&0x5000u32.to_le_bytes());
+        full[0x10000] = 0xE9;
+        full[0x10020..0x10024].copy_from_slice(&0xABCD5432u32.to_le_bytes());
+        let (sliced, kind) = extract_ota_app_image(&full).expect("full.bin should slice cleanly");
+        assert_eq!(kind, "sliced_from_full");
+        assert_eq!(sliced.len(), 70 * 1024);
+        assert_eq!(sliced[0], 0xE9);
+        assert_eq!(&sliced[0x20..0x24], &0xABCD5432u32.to_le_bytes());
+
+        // 2) Standalone app.bin
+        let mut app = vec![0x00u8; 70 * 1024];
+        app[0] = 0xE9;
+        app[0x20..0x24].copy_from_slice(&0xABCD5432u32.to_le_bytes());
+        let (direct, kind2) = extract_ota_app_image(&app).expect("app.bin should pass directly");
+        assert_eq!(kind2, "app_direct");
+        assert_eq!(direct.len(), 70 * 1024);
+
+        // 3) Invalid / random bytes
+        let junk = vec![0x55u8; 2048];
+        assert!(extract_ota_app_image(&junk).is_err());
+
+        // 4) Bootloader-only image with partition table but missing app at 0x10000
+        let mut broken_full = vec![0xFFu8; 0x12000];
+        broken_full[0] = 0xE9;
+        broken_full[0x8000] = 0xAA;
+        broken_full[0x8001] = 0x50;
+        broken_full[0x10000] = 0x00;
+        assert!(extract_ota_app_image(&broken_full).is_err());
     }
 }

@@ -783,7 +783,12 @@ export function App() {
             />
           )}
           {navTab === 'flash' && (
-            <FlashView status={status} onUploadFile={handleUploadFile} />
+            <FlashView
+              status={status}
+              mode={mode}
+              wifiHost={hostInput.trim() || DEFAULT_HOST}
+              onUploadFile={handleUploadFile}
+            />
           )}
           {navTab === 'diagnostics' && (
             <DiagnosticsView

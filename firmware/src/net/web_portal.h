@@ -331,4 +331,10 @@ private:
     bool wxLiveEver_ = false;
     uint32_t lastWxCacheTickMs_ = 0;
     uint32_t pendingRebootAtMs_ = 0;
+    // v1.2.2: streaming HTTP /api/ota/upload state
+    bool otaUpTouched_ = false;
+    bool otaUpStarted_ = false;
+    bool otaUpOk_ = false;
+    size_t otaUpBytes_ = 0;
+    const char* otaUpErr_ = "";
 };

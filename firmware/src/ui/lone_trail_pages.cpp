@@ -26,7 +26,7 @@ float selY, float selW, float barY, uint32_t nowMs, bool editBri, bool editBuz,
 uint8_t labCount, const char* pluginLabel) {
     gfx.clear(false);
     const bool zh = (cfg.language == 1);
-    const uint8_t effLabCount = (labCount < 4) ? 4 : ((labCount > 5) ? 5 : labCount);
+    const uint8_t effLabCount = (labCount < 4) ? 4 : ((labCount > 6) ? 6 : labCount);
     const uint8_t count = labOpen ? effLabCount : 9;
     if (curIdx >= count) curIdx = count > 0 ? static_cast<uint8_t>(count - 1) : 0;
     if (curIdx < scrollTop) scrollTop = curIdx;
@@ -121,6 +121,7 @@ uint8_t labCount, const char* pluginLabel) {
         const char* lbl = "";
         if (labOpen) {
             if (idx < 4) lbl = zh ? kLabCn[idx] : kLabEn[idx];
+            else if (effLabCount >= 5 && idx == effLabCount - 1) lbl = zh ? "<- 返回" : "<- BACK";
             else lbl = (pluginLabel && pluginLabel[0]) ? pluginLabel : (zh ? "启动插件槽" : "PLUGIN SLOT");
         } else {
             lbl = zh ? kMenuCn[idx] : kMenuEn[idx];
@@ -128,7 +129,7 @@ uint8_t labCount, const char* pluginLabel) {
         char tgl[32];
         tgl[0] = '\0';
         if (labOpen) {
-            snprintf(tgl, sizeof(tgl), ">");
+            snprintf(tgl, sizeof(tgl), (effLabCount >= 5 && idx == effLabCount - 1) ? "<" : ">");
         } else if (idx == 0) {
             snprintf(tgl, sizeof(tgl), zh ? "[%s]" : "[%s]", cfg.language == 1 ? "CN" : "EN");
         } else if (idx == 1) {

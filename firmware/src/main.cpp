@@ -175,17 +175,20 @@ static constexpr uint8_t MITEM_WASH   = 7;
 static constexpr uint8_t MITEM_LAB    = 8;
 static constexpr uint8_t MENU_ITEM_COUNT = 9;
 
-// FW-11: electronic ocean removed -> MODULES submenu now has 4 entries
+// FW-11: electronic ocean removed -> MODULES submenu now has 4 apps (+ optional plugin) + BACK row
 static constexpr uint8_t LAB_RETRO  = 0;
 static constexpr uint8_t LAB_BAM    = 1;
 static constexpr uint8_t LAB_MUSIC  = 2;
 static constexpr uint8_t LAB_GAME   = 3;
 static constexpr uint8_t LAB_PLUGIN = 4;
 static constexpr uint8_t LAB_BASE_COUNT = 4;
-static constexpr uint8_t LAB_ITEM_COUNT = 5;
 static uint32_t gPendingPluginRestartMs = 0;
+static bool labHasPlugin() {
+    return pluginSlot().inspect().installed;
+}
 static uint8_t labActiveCount() {
-    return pluginSlot().inspect().installed ? LAB_ITEM_COUNT : LAB_BASE_COUNT;
+    // v1.2.2: always append explicit "<- BACK" row at the end of MODULES submenu
+    return static_cast<uint8_t>(LAB_BASE_COUNT + (labHasPlugin() ? 1 : 0) + 1);
 }
 static AstraPopInfo gPopInfo;
 static VfdTubeFx    gTubeFx;
@@ -239,7 +242,11 @@ static const char* labLabel(uint8_t idx) {
     static const char* const LABELS_CN[LAB_BASE_COUNT] = {
         "复古视频", "3D 线框 & BAM", "8-bit 音乐盒", "宽屏小游戏"
     };
-    if (idx == LAB_PLUGIN) {
+    const uint8_t lc = labActiveCount();
+    if (idx == static_cast<uint8_t>(lc - 1)) {
+        return (gCfg.language == 1) ? "<- 返回" : "<- BACK";
+    }
+    if (labHasPlugin() && idx == LAB_PLUGIN) {
         static char pBuf[48];
         const PluginSlotManager::SlotInfo info = pluginSlot().inspect();
         if (gCfg.language == 1) snprintf(pBuf, sizeof(pBuf), "启动插件槽 (%.22s)", info.name[0] ? info.name : "PLUGIN");
@@ -1288,10 +1295,10 @@ static void renderAstraQuickMenuStage(float dt) {
         }
         const uint8_t li = gLabOpen ? gMenuLabIdx : gMenuIdx;
         const uint8_t ls = gLabOpen ? gMenuLabScrollTop : gMenuScrollTop;
-        const char* pluginLbl = (gLabOpen && lc >= LAB_ITEM_COUNT) ? labLabel(LAB_PLUGIN) : nullptr;
+        const char* pluginLbl = (gLabOpen && labHasPlugin()) ? labLabel(LAB_PLUGIN) : nullptr;
         LoneTrailPages::renderAstraMenu(gCanvas, gSnap, gCfg, li % lc, ls, gLabOpen,
             gMenuSelY.val, gMenuSelW.val, gMenuBarY.val, millis(), gMenuEditBri, gMenuEditBuz,
-            labActiveCount(), pluginLbl);
+            lc, pluginLbl);
         return;
     }
 
@@ -1332,7 +1339,7 @@ static void renderAstraQuickMenuStage(float dt) {
         gCanvas.drawTextMixEllipsis(62, ty + 1, 166, lbl, true);
 
         if (gLabOpen) {
-            gCanvas.drawText(236, ty + 2, ">", 1, true);
+            gCanvas.drawText(236, ty + 2, (idx == static_cast<uint8_t>(count - 1)) ? "<" : ">", 1, true);
         } else if (idx == MITEM_THEME) {
             const char* tt = zh ? (gCfg.uiTheme == 1 ? "莱茵" : "M3E") : (gCfg.uiTheme == 1 ? "RHINE" : "M3E");
             const int tw = gCanvas.measureTextMix(tt);
@@ -1568,26 +1575,35 @@ static void handleMenuWheel(WheelEvent ev) {
         } else if (ev == WheelEvent::RIGHT || ev == WheelEvent::RIGHT_LONG) {
             gMenuLabIdx = static_cast<uint8_t>((gMenuLabIdx + 1) % lc);
             syncMenuTargets(false);
-        } else if (ev == WheelEvent::OK_LONG) {
+        } else if (ev == WheelEvent::OK_LONG || ev == WheelEvent::OK_DOUBLE) {
             gLabOpen = false;
             gMenuIdx = MITEM_LAB;
             syncMenuTargets(false);
             gVfd.invalidate();
         } else if (ev == WheelEvent::OK_SHORT) {
             const bool zh = (gCfg.language == 1);
-            if (gMenuLabIdx == LAB_RETRO) {
+            const char* backHint = zh ? "双击或侧键返回" : "2xOK / SW2 BACK";
+            if (gMenuLabIdx == static_cast<uint8_t>(lc - 1)) {
+                gLabOpen = false;
+                gMenuIdx = MITEM_LAB;
+                syncMenuTargets(false);
+                gVfd.invalidate();
+            } else if (gMenuLabIdx == LAB_RETRO) {
                 gLabOpen = false;
                 gMenuOpen = false;
                 switchApp(AppId::BADAPPLE);
+                showToast(backHint, 1600);
             } else if (gMenuLabIdx == LAB_BAM) {
                 gLabOpen = false;
                 gMenuOpen = false;
                 switchApp(AppId::LAB3D);
+                showToast(backHint, 1600);
             } else if (gMenuLabIdx == LAB_MUSIC) {
                 gLabOpen = false;
                 gMenuOpen = false;
                 switchApp(AppId::MUSICBOX);
-            } else if (gMenuLabIdx == LAB_PLUGIN) {
+                showToast(backHint, 1600);
+            } else if (labHasPlugin() && gMenuLabIdx == LAB_PLUGIN) {
                 gLabOpen = false;
                 gMenuOpen = false;
                 PluginSlotManager::SlotInfo info{};
@@ -1601,6 +1617,7 @@ static void handleMenuWheel(WheelEvent ev) {
                 gLabOpen = false;
                 gMenuOpen = false;
                 switchApp(AppId::LABGAME);
+                showToast(backHint, 1600);
             }
         }
         return;
@@ -1613,7 +1630,7 @@ static void handleMenuWheel(WheelEvent ev) {
     } else if (ev == WheelEvent::RIGHT || ev == WheelEvent::RIGHT_LONG) {
         gMenuIdx = static_cast<uint8_t>((gMenuIdx + 1) % MENU_ITEM_COUNT);
         syncMenuTargets(false);
-    } else if (ev == WheelEvent::OK_LONG) {
+    } else if (ev == WheelEvent::OK_LONG || ev == WheelEvent::OK_DOUBLE) {
         gMenuOpen = false;
         gMenuEditBri = false;
         gMenuEditBuz = false;
@@ -1749,8 +1766,10 @@ static void dispatchWheelEvent(WheelEvent ev, uint32_t nowMs) {
         if (gAppBriefing.onWheel(ev, gSnap, gCfg)) {
             gVfd.invalidate();
         }
-    } else if (ev == WheelEvent::OK_DOUBLE && (gActiveAppId == AppId::LAB3D || gActiveAppId == AppId::MUSICBOX || gActiveAppId == AppId::LABGAME)) {
-        // FW-13/16: double-OK inside lab/easter apps returns to CLOCK instead of sleeping
+    } else if (ev == WheelEvent::OK_DOUBLE &&
+               (gActiveAppId == AppId::BADAPPLE || gActiveAppId == AppId::PIXEL_WASH ||
+                gActiveAppId == AppId::LAB3D || gActiveAppId == AppId::MUSICBOX || gActiveAppId == AppId::LABGAME)) {
+        // FW-13/16 + v1.2.2: double-OK inside any lab/video/wash app returns to CLOCK instead of sleeping
         gMenuOpen = false;
         gLabOpen = false;
         switchApp(AppId::CLOCK);

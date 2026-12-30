@@ -1,7 +1,28 @@
 #include "apps/app_badapple.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(ESP32)
+#include <esp_heap_caps.h>
+#endif
+
+namespace {
+static uint8_t* allocVfdvPsram(size_t bytes) {
+#if defined(ESP32)
+    uint8_t* p = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (p) return p;
+#endif
+    return static_cast<uint8_t*>(malloc(bytes));
+}
+} // namespace
+
+bool AppBadApple::ensureBuffers() {
+    if (!curFb_) curFb_ = allocVfdvPsram(VFDV_GRAY_FB_BYTES);
+    if (!pktBuf_) pktBuf_ = allocVfdvPsram(VFDV_PKT_BUF_BYTES);
+    if (!curFb_ || !pktBuf_) return false;
+    return true;
+}
 
 void AppBadApple::onEnter(const SensorSnapshot&, const DeviceSettings& cfg) {
     paused_ = false;
@@ -33,6 +54,7 @@ bool AppBadApple::openClip(const char* path) {
         fileOpen_ = false;
     }
     if (!sd_.isMounted() || !path || !*path) return false;
+    if (!ensureBuffers()) return false;
     // P0-1 defense-in-depth: strictly restrict SD reads to /video/<name>.vfdv (no traversal)
     const size_t plen = strlen(path);
     if (plen < 13 || plen >= 64 || strncmp(path, "/video/", 7) != 0 ||
@@ -48,13 +70,17 @@ bool AppBadApple::openClip(const char* path) {
         file_.close();
         return false;
     }
-    if (memcmp(hdr_.magic, "VFDV", 4) != 0 || hdr_.version != 1 ||
+    const bool verOk = (hdr_.version == 1) ||
+                       (hdr_.version == 2 && (hdr_.flags & VFDV_FLAG_GRAY4) != 0);
+    if (memcmp(hdr_.magic, "VFDV", 4) != 0 || !verOk ||
         hdr_.width != BoardPins::VFD_WIDTH || hdr_.height != BoardPins::VFD_HEIGHT ||
         hdr_.fpsNum == 0 || hdr_.fpsDen == 0 || hdr_.frameCount == 0) {
         file_.close();
         return false;
     }
 
+    isGray4_ = (hdr_.version == 2);
+    frameBytes_ = isGray4_ ? VFDV_GRAY_FB_BYTES : BoardPins::VFD_FB_BYTES;
     activePath_ = path;
     fileOpen_ = true;
     dataStartOffset_ = sizeof(VfdvHeader);
@@ -66,7 +92,7 @@ bool AppBadApple::openClip(const char* path) {
 void AppBadApple::seekToStart(uint32_t nowMs) {
     if (!fileOpen_) return;
     file_.seek(dataStartOffset_);
-    memset(curFb_, 0, sizeof(curFb_));
+    if (curFb_) memset(curFb_, 0, VFDV_GRAY_FB_BYTES);
     curFrameIdx_ = 0;
     playStartMs_ = nowMs;
     paused_ = false;
@@ -118,8 +144,29 @@ bool AppBadApple::unpackPackBits(const uint8_t* src, size_t srcLen, uint8_t* dst
     return di == dstLen;
 }
 
+bool AppBadApple::decodePacket(VfdvFrameType ftype, const uint8_t* payload, size_t payloadLen,
+                               uint8_t* curFb, size_t frameBytes) {
+    if (!curFb || (payloadLen > 0 && !payload)) return false;
+    switch (ftype) {
+        case VfdvFrameType::RAW_2048:
+            if (payloadLen == frameBytes) {
+                memcpy(curFb, payload, frameBytes);
+                return true;
+            }
+            return false;
+        case VfdvFrameType::KEY_RLE:
+            return unpackPackBits(payload, payloadLen, curFb, frameBytes, false);
+        case VfdvFrameType::DELTA_XOR_RLE:
+            return unpackPackBits(payload, payloadLen, curFb, frameBytes, true);
+        case VfdvFrameType::NOOP:
+            return true;
+        default:
+            return false;
+    }
+}
+
 AppBadApple::DecodeStatus AppBadApple::decodeNextFrame(uint32_t nowMs) {
-    if (!fileOpen_) return DecodeStatus::ERR;
+    if (!fileOpen_ || !curFb_ || !pktBuf_) return DecodeStatus::ERR;
     bool wrapped = false;
     if (curFrameIdx_ >= hdr_.frameCount) {
         seekToStart(nowMs); // Loop playback smoothly and realign wall-clock anchor
@@ -134,7 +181,7 @@ AppBadApple::DecodeStatus AppBadApple::decodeNextFrame(uint32_t nowMs) {
 
     const auto ftype = static_cast<VfdvFrameType>(pktHdr[0]);
     const uint16_t payloadLen = static_cast<uint16_t>(pktHdr[2] | (pktHdr[3] << 8));
-    if (payloadLen > sizeof(pktBuf_)) {
+    if (payloadLen > VFDV_PKT_BUF_BYTES) {
         seekToStart(nowMs);
         return DecodeStatus::ERR;
     }
@@ -143,28 +190,7 @@ AppBadApple::DecodeStatus AppBadApple::decodeNextFrame(uint32_t nowMs) {
         return DecodeStatus::ERR;
     }
 
-    bool ok = true;
-    switch (ftype) {
-        case VfdvFrameType::RAW_2048:
-            if (payloadLen == BoardPins::VFD_FB_BYTES) {
-                memcpy(curFb_, pktBuf_, BoardPins::VFD_FB_BYTES);
-            } else {
-                ok = false;
-            }
-            break;
-        case VfdvFrameType::KEY_RLE:
-            ok = unpackPackBits(pktBuf_, payloadLen, curFb_, BoardPins::VFD_FB_BYTES, false);
-            break;
-        case VfdvFrameType::DELTA_XOR_RLE:
-            ok = unpackPackBits(pktBuf_, payloadLen, curFb_, BoardPins::VFD_FB_BYTES, true);
-            break;
-        case VfdvFrameType::NOOP:
-            break;
-        default:
-            ok = false;
-            break;
-    }
-
+    const bool ok = decodePacket(ftype, pktBuf_, payloadLen, curFb_, frameBytes_);
     curFrameIdx_++;
     if (!ok) return DecodeStatus::ERR;
     return wrapped ? DecodeStatus::WRAPPED : DecodeStatus::OK;
@@ -238,6 +264,7 @@ void AppBadApple::updateStageVu(int stageL, int stageR) {
     // FW-13 P0: clamp stage bounds to valid framebuffer columns (0..W)
     if (stageL < 0) stageL = 0;
     if (stageR > GfxCanvas::W) stageR = GfxCanvas::W;
+    if (!curFb_) return;
     const int stageW = stageR - stageL;
     if (stageW < 16) return;
     const int segW = stageW / 4;
@@ -462,9 +489,19 @@ void AppBadApple::render(GfxCanvas& gfx, const SensorSnapshot& snap, const Devic
     // Dispatch one of 5 VFD templates encoded in VfdvHeader.flags bits 1..3 (or WebUI wallpaper override)
     const uint8_t tpl = forceWallpaper_ ? 4u : static_cast<uint8_t>((hdr_.flags >> 1) & 0x07u);
 
-    // Copy the decoded raw video frame, sync LSB so 4-gray mode never turns raw video into L2 or ghosts
-    memcpy(gfx.raw(), curFb_, BoardPins::VFD_FB_BYTES);
-    if (gfx.rawLsb()) memcpy(gfx.rawLsb(), curFb_, BoardPins::VFD_FB_BYTES);
+    // Copy decoded video plane(s):
+    //   VFDV v2 (4-GRAY): MSB at curFb_[0..2023], LSB at curFb_[2024..4047].
+    //   In 1-BIT mode only MSB is displayed so fallback stays crisp without corruption.
+    //   VFDV v1 (1-BIT): mirror MSB into LSB so 4-gray panel renders pure L3 white without ghosts.
+    if (curFb_) {
+        memcpy(gfx.raw(), curFb_, BoardPins::VFD_FB_BYTES);
+        if (gfx.rawLsb()) {
+            const uint8_t* lsbSrc = (isGray4_ && gfx.grayEnabled())
+                ? (curFb_ + BoardPins::VFD_FB_BYTES)
+                : curFb_;
+            memcpy(*gfx.rawLsb(), lsbSrc, BoardPins::VFD_FB_BYTES);
+        }
+    }
 
     if (tpl == 1) {
         renderCinemaSidebars(gfx, snap, 64, 192);

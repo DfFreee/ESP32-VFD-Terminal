@@ -109,6 +109,7 @@ export interface DeviceStatus {
   ssid?: string;
   rssi?: number;
   otaArmed?: boolean;
+  runningPart?: string;
   notifyUnread?: number;
   bili?: {
     enabled?: boolean;

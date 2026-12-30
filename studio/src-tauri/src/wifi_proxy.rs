@@ -1,7 +1,10 @@
+use crate::flash_native::{extract_ota_app_image, resolve_flasher_dir, sha256_prefix16};
 use base64::Engine;
 use reqwest::multipart::{Form, Part};
 use serde::Serialize;
+use std::fs;
 use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 /// Strict allow-list matching Studio's Vite proxy `SAFE_HOST_RE`:
 /// localhost, 127.x, 10.x, 192.168.x, 172.16..31.x, or mDNS *.local (optional :port).
@@ -234,6 +237,115 @@ pub async fn vfd_upload_file(
         ok,
         body: text,
     })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiOtaResult {
+    pub status: u16,
+    pub ok: bool,
+    pub body: String,
+    pub slice_kind: String,
+    pub app_bytes: usize,
+    pub sha16: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OtaProgEvent {
+    stage: String,
+    percent: u32,
+    message: String,
+}
+
+fn emit_ota_prog(app: &AppHandle, stage: &str, percent: u32, message: &str) {
+    let _ = app.emit(
+        "vfd://ota-progress",
+        OtaProgEvent {
+            stage: stage.to_string(),
+            percent: percent.min(100),
+            message: message.to_string(),
+        },
+    );
+}
+
+async fn send_ota_app_bytes(
+    target: &str,
+    raw: Vec<u8>,
+    file_name: &str,
+    app: &AppHandle,
+) -> Result<WifiOtaResult, String> {
+    let clean_target = target
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    if !is_safe_vfd_host(clean_target) {
+        return Err(format!("非法目标主机: {clean_target}"));
+    }
+    emit_ota_prog(app, "slicing", 15, "正在校验镜像并提取纯 App 固件段...");
+    let (app_bytes, slice_kind) = extract_ota_app_image(&raw)?;
+    let app_len = app_bytes.len();
+    let sha16 = sha256_prefix16(&app_bytes);
+    let msg = if slice_kind == "sliced_from_full" {
+        format!("已从 full.bin 自动切出 App 镜像 ({} B, SHA16 {})，正在上传...", app_len, sha16)
+    } else {
+        format!("已确认纯 App 镜像 ({} B, SHA16 {})，正在上传...", app_len, sha16)
+    };
+    emit_ota_prog(app, "uploading", 40, &msg);
+
+    let url = format!("http://{clean_target}/api/ota/upload");
+    let part = Part::bytes(app_bytes).file_name(file_name.to_string());
+    let form = Form::new().part("firmware", part);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
+    let res = client
+        .post(&url)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| format!("无线 OTA 上传失败 ({clean_target}): {e}"))?;
+    let status = res.status().as_u16();
+    let ok = res.status().is_success();
+    let body = res.text().await.unwrap_or_default();
+    if ok {
+        emit_ota_prog(app, "rebooting", 92, "校验通过，设备正在写入启动标志并重启...");
+    } else {
+        emit_ota_prog(app, "error", 0, &format!("设备拒绝 OTA (HTTP {status}): {body}"));
+    }
+    Ok(WifiOtaResult {
+        status,
+        ok,
+        body,
+        slice_kind: slice_kind.to_string(),
+        app_bytes: app_len,
+        sha16,
+    })
+}
+
+#[tauri::command]
+pub async fn wifi_ota_upload_bundled(target: String, app: AppHandle) -> Result<WifiOtaResult, String> {
+    let Some(dir) = resolve_flasher_dir() else {
+        return Err("未找到内置固件目录 resources/flasher".to_string());
+    };
+    let fw_path = dir.join("VFD_Terminal_V4.0_GP1247AI_N16R8_full.bin");
+    let raw = fs::read(&fw_path).map_err(|e| format!("读取内置固件失败: {e}"))?;
+    send_ota_app_bytes(&target, raw, "gp1247ai_app.bin", &app).await
+}
+
+#[tauri::command]
+pub async fn wifi_ota_upload_bytes(
+    target: String,
+    file_name: String,
+    bytes_b64: String,
+    app: AppHandle,
+) -> Result<WifiOtaResult, String> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(bytes_b64.as_bytes())
+        .map_err(|e| format!("Base64 解码失败: {e}"))?;
+    send_ota_app_bytes(&target, raw, &file_name, &app).await
 }
 
 #[cfg(test)]
