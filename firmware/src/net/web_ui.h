@@ -234,8 +234,8 @@ input[type=range]{padding:0;accent-color:var(--ac)}
 <div id="toast" class="toast"></div>
 <script>
 const W=253,H=63,FB=2024,PAL4=[[6,14,12],[20,96,78],[44,184,148],[96,255,214]],PAL1=[[6,14,12],[96,255,214]];
-const WX=[['sunny','晴天'],['clear_night','晴夜'],['cloudy','多云'],['overcast','阴天'],['rain','中雨'],['heavy_rain','暴雨'],['snow','雪天'],['thunder','雷暴'],['fog','大雾']];
-let S={},ws=null,wsTimer=null,lastFb=new Uint8Array(FB*2),hasFull=false,isGray=true,wsOk=false,httpTmr=null,fCnt=0,fT0=performance.now();
+const WX=[['sunny','晴天'],['clear_night','晴夜'],['cloudy','多云'],['overcast','阴天'],['light_rain','小雨'],['storm','雷暴'],['light_snow','小雪'],['heavy_snow','大雪'],['fog','大雾']];
+let S={},ws=null,wsTimer=null,lastWsAt=0,lastFb=new Uint8Array(FB*2),hasFull=false,isGray=true,wsOk=false,httpTmr=null,fCnt=0,fT0=performance.now();
 const $=id=>document.getElementById(id),cv=$('cv'),ctx=cv.getContext('2d'),img=ctx.createImageData(W,H);
 WX.forEach(([k,n])=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>wxDemo(k);$('wxBtns').appendChild(b);});
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1800);}
@@ -274,12 +274,13 @@ async function pullHttp(){
 function startWs(){
   if(ws){try{ws.close()}catch(_){}}
   try{ws=new WebSocket(`ws://${location.hostname}:81/`);ws.binaryType='arraybuffer';}catch(_){return}
-  ws.onopen=()=>{wsOk=true;clearInterval(httpTmr);httpTmr=null;};
-  ws.onmessage=e=>{if(typeof e.data!=='string')onWsBin(e.data);};
+  ws.onopen=()=>{wsOk=true;lastWsAt=performance.now();clearInterval(httpTmr);httpTmr=null;};
+  ws.onmessage=e=>{lastWsAt=performance.now();if(typeof e.data!=='string')onWsBin(e.data);};
   ws.onclose=()=>{wsOk=false;if(!httpTmr)httpTmr=setInterval(pullHttp,500);clearTimeout(wsTimer);wsTimer=setTimeout(startWs,2500);};
   ws.onerror=()=>{try{ws.close()}catch(_){}};
 }
-function sendCmd(c){if(ws&&ws.readyState===1){ws.send(c);return;}post('/api/control',{cmd:c});}
+setInterval(()=>{if(wsOk&&performance.now()-lastWsAt>5000){try{ws&&ws.close();}catch(_){}wsOk=false;if(!httpTmr)httpTmr=setInterval(pullHttp,500);}},1500);
+function sendCmd(c){if(ws&&ws.readyState===1){try{ws.send(c);return;}catch(_){}}post('/api/control',{cmd:c}).catch(()=>toast('指令发送失败'));}
 async function post(url,obj){
   const body=Object.entries(obj).map(([k,v])=>`${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
   const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
@@ -290,7 +291,7 @@ function tog(k){const cur=k==='wheelSwap'?(S[k]===1):!!S[k];const o={};o[k]=cur?
 function togBm(b){const cur=(S.buzzerMask??511);setCfg({buzzerMask:(cur^(1<<b))});}
 async function sw2(ev){try{await post('/api/input/sw2',{event:ev});}catch(_){}}
 async function fx(cmd){try{await fetch('/api/fx?cmd='+cmd,{method:'POST'});toast(cmd==='emp'?'已注入 EMP':'已触发启辉');}catch(_){toast('触发失败');}}
-async function wxDemo(cmd){try{await fetch('/api/wxdemo?cmd='+encodeURIComponent(cmd),{method:'POST'});toast(cmd==='off'?'已恢复真实天气':'已切换试播：'+cmd);}catch(_){toast('天气试播失败');}}
+async function wxDemo(cmd){try{await fetch('/api/wxdemo?mode='+encodeURIComponent(cmd),{method:'POST'});toast(cmd==='off'?'已恢复真实天气':'已切换试播：'+cmd);}catch(_){toast('天气试播失败');}}
 async function saveWifi(){const s=$('wSsid').value.trim();if(!s){toast('请输入 SSID');return;}await post('/api/wifi',{ssid:s,pass:$('wPass').value});toast('Wi-Fi 已保存，设备重启中');}
 async function saveWx(){
   const o={wxCity:$('wxCity').value.trim(),qwLocId:$('qwLocId').value.trim(),qwHost:$('qwHost').value.trim(),wxRefresh:1};

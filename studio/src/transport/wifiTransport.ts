@@ -19,6 +19,15 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
 const CMD_TO_FALLBACK: Record<string, { path: string; body: Record<string, string | number> }> = {
   'K:left': { path: '/api/input', body: { key: 'L' } },
   'K:right': { path: '/api/input', body: { key: 'R' } },
@@ -47,6 +56,10 @@ export class WifiTransport implements DeviceTransport {
   private manualClose = false;
   private retryTimer: number | null = null;
   private retryMs = 1000;
+  private fallbackTimer: number | null = null;
+  private fallbackInFlight = false;
+  private lastFrameAt = 0;
+  private lastHttpSeq: number | null = null;
   private readonly decoder = new VmStreamDecoder();
   private readonly frameListeners = new Set<FrameListener>();
   private readonly stateListeners = new Set<StateListener>();
@@ -100,6 +113,9 @@ export class WifiTransport implements DeviceTransport {
     this.clearRetry();
     this.closeSocket();
     this.decoder.reset();
+    this.lastFrameAt = 0;
+    this.lastHttpSeq = null;
+    this.startFallbackWatchdog();
     this.setState({ state: 'connecting', detail: `正在连接 ${this.host}:81 …` });
 
     // Probe HTTP status first (non-fatal if only WS is reachable)
@@ -135,6 +151,7 @@ export class WifiTransport implements DeviceTransport {
         window.clearTimeout(guard);
         this.wsOpen = true;
         this.retryMs = 1000;
+        this.lastFrameAt = performance.now();
         this.setState({ state: 'connected', detail: `WS :81 实时双向连接 (${hostnameOnly})` });
         this.emitLog(`[WIFI] WS connected -> ${url}`);
         done();
@@ -142,9 +159,11 @@ export class WifiTransport implements DeviceTransport {
 
       sock.onmessage = (ev) => {
         if (!(ev.data instanceof ArrayBuffer)) return;
+        this.lastFrameAt = performance.now();
         const raw = new Uint8Array(ev.data);
         const decoded = this.decoder.applyPacket(raw);
         if (!decoded) return;
+        this.lastHttpSeq = decoded.seq;
         const pkt = {
           framebuffer: this.decoder.framebuffer,
           seq: decoded.seq,
@@ -152,7 +171,7 @@ export class WifiTransport implements DeviceTransport {
           wireBytes: decoded.wireBytes,
           flags: decoded.flags,
           isGray2: decoded.isGray2,
-          receivedAt: performance.now(),
+          receivedAt: this.lastFrameAt,
         };
         for (const cb of this.frameListeners) cb(pkt);
       };
@@ -194,6 +213,112 @@ export class WifiTransport implements DeviceTransport {
     }
   }
 
+  private startFallbackWatchdog(): void {
+    if (this.fallbackTimer !== null) return;
+    this.fallbackTimer = window.setInterval(() => {
+      if (this.manualClose) return;
+      const now = performance.now();
+      const staleMs = this.lastFrameAt === 0 ? Infinity : now - this.lastFrameAt;
+      // If WS claims open but receives zero frames for >5s, force close to reconnect cleanly.
+      if (this.wsOpen && staleMs > 5000) {
+        this.emitLog('[WIFI] WS stalled >5s, reconnecting & engaging HTTP 4-GRAY fallback');
+        this.closeSocket();
+        this.setState({ state: 'connecting', detail: 'WS 帧超时，HTTP 4-GRAY 兜底重连中…' });
+        this.scheduleRetry();
+      }
+      // Whenever WS is closed or stalled >3.5s, pull full 4-GRAY / 1-BIT frame via HTTP /api/screen
+      if (!this.wsOpen || staleMs > 3500) {
+        void this.pullHttpScreenFallback();
+      }
+    }, 350);
+  }
+
+  private stopFallbackWatchdog(): void {
+    if (this.fallbackTimer !== null) {
+      window.clearInterval(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+    this.fallbackInFlight = false;
+  }
+
+  private async pullHttpScreenFallback(): Promise<void> {
+    if (this.manualClose || this.fallbackInFlight) return;
+    this.fallbackInFlight = true;
+    try {
+      let status = 0;
+      let seq: number | null = null;
+      let gray2 = false;
+      let bytes: Uint8Array | null = null;
+
+      if (isTauri()) {
+        const res = await tauriInvoke<{
+          status: number;
+          ok: boolean;
+          seq: number | null;
+          grayMode: boolean;
+          bytesB64: string;
+        }>('vfd_http_screen', {
+          target: this.host,
+          seq: this.lastHttpSeq,
+        });
+        status = res.status;
+        if (status === 204 || !res.ok || !res.bytesB64) return;
+        bytes = base64ToBytes(res.bytesB64);
+        seq = res.seq;
+        gray2 = res.grayMode || bytes.length >= 4048;
+      } else {
+        const q = this.lastHttpSeq !== null ? `?seq=${this.lastHttpSeq}` : '';
+        const res = await fetch(`${this.apiBase()}/api/screen${q}`, {
+          cache: 'no-store',
+          headers: { 'X-VFD-Target': this.host },
+        });
+        status = res.status;
+        if (status === 204 || !res.ok) return;
+        const hdrSeq = res.headers.get('X-Frame-Seq');
+        if (hdrSeq) {
+          const parsed = Number.parseInt(hdrSeq, 10);
+          if (Number.isFinite(parsed)) seq = parsed;
+        }
+        const hdrGray = res.headers.get('X-Gray-Mode');
+        bytes = new Uint8Array(await res.arrayBuffer());
+        gray2 = hdrGray === '1' || bytes.length >= 4048;
+      }
+
+      if (!bytes) return;
+      const needLen = gray2 ? 4048 : 2024;
+      if (bytes.length < needLen) return;
+      const nextSeq = seq ?? ((this.lastHttpSeq ?? 0) + 1);
+      const wrapped = new Uint8Array(8 + needLen);
+      wrapped[0] = 0x56;
+      wrapped[1] = 0x4d;
+      wrapped[2] = gray2 ? 0x10 : 0x00;
+      wrapped[3] = 0;
+      wrapped[4] = nextSeq & 0xff;
+      wrapped[5] = (nextSeq >>> 8) & 0xff;
+      wrapped[6] = (nextSeq >>> 16) & 0xff;
+      wrapped[7] = (nextSeq >>> 24) & 0xff;
+      wrapped.set(bytes.subarray(0, needLen), 8);
+
+      const decoded = this.decoder.applyPacket(wrapped);
+      if (!decoded) return;
+      this.lastHttpSeq = decoded.seq;
+      const pkt = {
+        framebuffer: this.decoder.framebuffer,
+        seq: decoded.seq,
+        dtMs: 350,
+        wireBytes: needLen,
+        flags: decoded.flags,
+        isGray2: decoded.isGray2,
+        receivedAt: performance.now(),
+      };
+      for (const cb of this.frameListeners) cb(pkt);
+    } catch {
+      // ignore transient HTTP polling errors while offline/reconnecting
+    } finally {
+      this.fallbackInFlight = false;
+    }
+  }
+
   private scheduleRetry(): void {
     if (this.manualClose || this.retryTimer !== null) return;
     const delay = this.retryMs;
@@ -223,8 +348,11 @@ export class WifiTransport implements DeviceTransport {
   async disconnect(): Promise<void> {
     this.manualClose = true;
     this.clearRetry();
+    this.stopFallbackWatchdog();
     this.closeSocket();
     this.decoder.reset();
+    this.lastFrameAt = 0;
+    this.lastHttpSeq = null;
     this.setState({ state: 'disconnected', detail: '已断开连接' });
     this.emitLog('[WIFI] Disconnected.');
   }
@@ -386,6 +514,7 @@ export class WifiTransport implements DeviceTransport {
   dispose(): void {
     this.manualClose = true;
     this.clearRetry();
+    this.stopFallbackWatchdog();
     this.closeSocket();
     this.frameListeners.clear();
     this.stateListeners.clear();

@@ -3,7 +3,9 @@
 #include <mbedtls/sha1.h>
 #include <mbedtls/base64.h>
 #include <lwip/sockets.h>
+#include <esp_heap_caps.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -95,12 +97,32 @@ bool WsMirror::computeAcceptKey(const char* key, char outB64[40]) {
     return true;
 }
 
+static uint8_t* allocPsramOrDram(size_t sz) {
+    uint8_t* p = static_cast<uint8_t*>(heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!p) p = static_cast<uint8_t*>(malloc(sz));
+    if (p) memset(p, 0, sz);
+    return p;
+}
+
+bool WsMirror::ensureSlotBuffers(ClientSlot& s) {
+    if (!s.prev) s.prev = allocPsramOrDram(FB2_SIZE);
+    if (!s.txBuf) s.txBuf = allocPsramOrDram(TX_MAX_SIZE);
+    return (s.prev != nullptr && s.txBuf != nullptr);
+}
+
+bool WsMirror::ensureScratchBuffers() {
+    if (!curFrame_) curFrame_ = allocPsramOrDram(FB2_SIZE);
+    if (!encTmp_) encTmp_ = allocPsramOrDram(FB2_SIZE);
+    return (curFrame_ != nullptr && encTmp_ != nullptr);
+}
+
 void WsMirror::begin() {
     if (started_) return;
+    ensureScratchBuffers();
     server_.begin();
     server_.setNoDelay(true);
     started_ = true;
-    Serial.printf("[WS] Native RFC6455 mirror server ready on :%u/ws/screen (max=%d, zero-heap)\n",
+    Serial.printf("[WS] Native RFC6455 mirror server ready on :%u/ws/screen (max=%d, PSRAM buffers)\n",
                   static_cast<unsigned>(WS_PORT), MAX_CLIENTS);
 }
 
@@ -151,14 +173,28 @@ void WsMirror::acceptNewClients(uint32_t nowMs) {
             }
         }
         if (idx < 0) {
-            // All MAX_CLIENTS tabs active: reject cleanly with 503
-            static const char BUSY[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
-            incoming.write(reinterpret_cast<const uint8_t*>(BUSY), sizeof(BUSY) - 1);
-            incoming.stop();
-            break;
+            // All MAX_CLIENTS OPEN: gracefully evict the stalest slot (earliest lastRxMs) instead of 503!
+            int oldestIdx = 0;
+            uint32_t maxAge = nowMs - slots_[0].lastRxMs;
+            for (int i = 1; i < MAX_CLIENTS; ++i) {
+                const uint32_t age = nowMs - slots_[i].lastRxMs;
+                if (age >= maxAge) {
+                    maxAge = age;
+                    oldestIdx = i;
+                }
+            }
+            Serial.printf("[WS] All %d slots full; evicting oldest slot %d (idle=%lums)\n",
+                          MAX_CLIENTS, oldestIdx, static_cast<unsigned long>(maxAge));
+            idx = oldestIdx;
         }
         ClientSlot& s = slots_[idx];
         closeSlot(s);
+        if (!ensureSlotBuffers(s)) {
+            static const char OOM[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
+            incoming.write(reinterpret_cast<const uint8_t*>(OOM), sizeof(OOM) - 1);
+            incoming.stop();
+            break;
+        }
         s.client = incoming;
         s.client.setNoDelay(true);
         s.state = SlotState::HANDSHAKE;
@@ -216,12 +252,16 @@ void WsMirror::serviceHandshake(ClientSlot& s, uint32_t nowMs) {
                 closeSlot(s);
                 return;
             }
-            const int rlen = snprintf(reinterpret_cast<char*>(s.txBuf), sizeof(s.txBuf),
+            if (!ensureSlotBuffers(s)) {
+                closeSlot(s);
+                return;
+            }
+            const int rlen = snprintf(reinterpret_cast<char*>(s.txBuf), TX_MAX_SIZE,
                 "HTTP/1.1 101 Switching Protocols\r\n"
                 "Upgrade: websocket\r\n"
                 "Connection: Upgrade\r\n"
                 "Sec-WebSocket-Accept: %s\r\n\r\n", acceptB64);
-            if (rlen <= 0 || static_cast<size_t>(rlen) >= sizeof(s.txBuf)) {
+            if (rlen <= 0 || static_cast<size_t>(rlen) >= TX_MAX_SIZE) {
                 closeSlot(s);
                 return;
             }
@@ -432,7 +472,7 @@ bool WsMirror::flushTx(ClientSlot& s, uint32_t nowMs) {
 }
 
 bool WsMirror::queueControl(ClientSlot& s, uint8_t opcode, const uint8_t* payload, uint8_t len) {
-    if (s.txOff < s.txLen) return false; // do not interleave mid-frame
+    if (!s.txBuf || s.txOff < s.txLen) return false; // do not interleave mid-frame
     if (len > 16) len = 16;
     s.txBuf[0] = static_cast<uint8_t>(0x80u | (opcode & 0x0Fu));
     s.txBuf[1] = len;
@@ -443,7 +483,7 @@ bool WsMirror::queueControl(ClientSlot& s, uint8_t opcode, const uint8_t* payloa
 }
 
 bool WsMirror::queueFrame(ClientSlot& s, const uint8_t* frame, bool gray2, uint32_t seq, uint32_t nowMs) {
-    if (s.txOff < s.txLen) return false; // backpressure: drop to latest next tick
+    if (!s.txBuf || !s.prev || !encTmp_ || s.txOff < s.txLen) return false; // backpressure: drop to latest next tick
 
     const size_t rawLen = gray2 ? FB2_SIZE : FB_SIZE;
     uint8_t flags = gray2 ? VM_FLAG_GRAY2 : 0u;
@@ -451,7 +491,7 @@ bool WsMirror::queueFrame(ClientSlot& s, const uint8_t* frame, bool gray2, uint3
     size_t payloadLen = rawLen;
 
     if (s.hasPrev && s.prevGray2 == gray2) {
-        const size_t diffLen = encodeXorRle(s.prev, frame, rawLen, encTmp_, sizeof(encTmp_));
+        const size_t diffLen = encodeXorRle(s.prev, frame, rawLen, encTmp_, FB2_SIZE);
         if (diffLen > 0 && diffLen < rawLen) {
             flags = static_cast<uint8_t>(flags | VM_FLAG_DIFF);
             payload = encTmp_;
@@ -509,7 +549,7 @@ void WsMirror::pushIfChanged(const VfdGp1247& vfd, uint32_t nowMs) {
             break;
         }
     }
-    if (!anyNeed) return;
+    if (!anyNeed || !ensureScratchBuffers()) return;
     uint32_t copiedSeq = seq;
     bool gray2 = false;
     vfd.copyCommittedPlanes(curFrame_, curFrame_ + FB_SIZE, &copiedSeq, &gray2);

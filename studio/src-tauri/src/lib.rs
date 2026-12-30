@@ -36,7 +36,7 @@ use usb_native::{
     usb_connect, usb_disconnect, usb_get_status, usb_list_ports, usb_send_cmd, usb_set_kv,
     usb_set_mirror, usb_write_raw, UsbManager,
 };
-use wifi_proxy::{vfd_http_request, vfd_upload_file};
+use wifi_proxy::{vfd_http_request, vfd_http_screen, vfd_upload_file};
 
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -199,6 +199,7 @@ pub fn run() {
             usb_get_status,
             usb_set_kv,
             vfd_http_request,
+            vfd_http_screen,
             vfd_upload_file,
             city_search,
             discover_vfd_devices,

@@ -604,10 +604,13 @@ void WebPortal::handleRoot() {
 
 void WebPortal::handleScreen() {
     server_.client().setNoDelay(true);
-    static uint8_t frame[BoardPins::VFD_FB_BYTES];
+    static uint8_t* sPlanes = nullptr;
+    if (!sPlanes) {
+        sPlanes = static_cast<uint8_t*>(heap_caps_malloc(BoardPins::VFD_FB_BYTES * 2u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!sPlanes) sPlanes = static_cast<uint8_t*>(malloc(BoardPins::VFD_FB_BYTES * 2u));
+        if (!sPlanes) { server_.send(500, "text/plain", "OOM"); return; }
+    }
     // V3.8 perf: "/api/screen?seq=N" -> 204 (0 bytes) when the panel has not changed.
-    // Static scenes (clock between ticks, pomodoro idle) stop re-sending 2 KB every poll,
-    // which is what was flooding lwIP sockets and stalling /api/status + /api/control.
     if (server_.hasArg("seq")) {
         const String seqArg = server_.arg("seq");
         if (seqArg.length() > 0) {
@@ -619,12 +622,17 @@ void WebPortal::handleScreen() {
             }
         }
     }
+    const bool forceMono = server_.hasArg("mono") && (server_.arg("mono").toInt() != 0);
     uint32_t seq = 0;
-    vfd_.copyCommittedFrame(frame, &seq);
+    bool grayOn = false;
+    vfd_.copyCommittedPlanes(sPlanes, sPlanes + BoardPins::VFD_FB_BYTES, &seq, &grayOn);
+    const bool sendGray = grayOn && !forceMono;
+    const size_t sendLen = sendGray ? (BoardPins::VFD_FB_BYTES * 2u) : BoardPins::VFD_FB_BYTES;
     server_.sendHeader("X-Frame-Seq", String(seq), false);
-    server_.setContentLength(sizeof(frame));
+    server_.sendHeader("X-Gray-Mode", sendGray ? "1" : "0", false);
+    server_.setContentLength(sendLen);
     server_.send(200, "application/octet-stream", "");
-    server_.sendContent_P(reinterpret_cast<const char*>(frame), sizeof(frame));
+    server_.sendContent_P(reinterpret_cast<const char*>(sPlanes), sendLen);
 }
 
 static int hexValChar(char c) {
@@ -1185,6 +1193,20 @@ void WebPortal::handleStatus() {
 }
 
 void WebPortal::handleControl() {
+    if (server_.hasArg("cmd")) {
+        String cmd = server_.arg("cmd");
+        cmd.trim();
+        if (cmd.length() > 0) {
+            if (cmd == "R") {
+                server_.send(200, "text/plain", "REBOOTING");
+                if (cbs_.rebootDevice) cbs_.rebootDevice();
+                return;
+            }
+            handleWsCommand(cmd.c_str());
+            server_.send(200, "text/plain", "OK");
+            return;
+        }
+    }
     if (server_.hasArg("app") && cbs_.setApp) {
         int a = server_.arg("app").toInt();
         // FW-11: deprecated app id 1 falls back to CLOCK (0)
@@ -4141,7 +4163,8 @@ void WebPortal::handleInputSw2() {
 }
 
 void WebPortal::handleWxDemo() {
-    String mode = server_.hasArg("mode") ? server_.arg("mode") : "";
+    String mode = server_.hasArg("mode") ? server_.arg("mode")
+                : (server_.hasArg("cmd") ? server_.arg("cmd") : "");
     mode.trim();
     if (mode.length() == 0) {
         String out = "{\"ok\":true,\"wxDemoKey\":\"";

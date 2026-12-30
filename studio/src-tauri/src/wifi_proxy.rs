@@ -119,6 +119,75 @@ pub async fn vfd_http_request(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenFrameResponse {
+    pub status: u16,
+    pub ok: bool,
+    pub seq: Option<u32>,
+    pub gray_mode: bool,
+    pub bytes_b64: String,
+}
+
+#[tauri::command]
+pub async fn vfd_http_screen(
+    target: String,
+    seq: Option<u32>,
+) -> Result<ScreenFrameResponse, String> {
+    let clean_target = target
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    if !is_safe_vfd_host(clean_target) {
+        return Err(format!("非法目标主机: {clean_target}"));
+    }
+    let url = match seq {
+        Some(s) => format!("http://{clean_target}/api/screen?seq={s}"),
+        None => format!("http://{clean_target}/api/screen"),
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
+    let res = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("无法获取屏幕帧 ({clean_target}): {e}"))?;
+    let status = res.status().as_u16();
+    if status == 204 {
+        return Ok(ScreenFrameResponse {
+            status: 204,
+            ok: true,
+            seq,
+            gray_mode: true,
+            bytes_b64: String::new(),
+        });
+    }
+    let ok = res.status().is_success();
+    let hdr_seq = res
+        .headers()
+        .get("x-frame-seq")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u32>().ok());
+    let hdr_gray = res
+        .headers()
+        .get("x-gray-mode")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim() == "1");
+    let raw = res.bytes().await.unwrap_or_default();
+    let gray_mode = hdr_gray.unwrap_or(raw.len() >= 4048);
+    let bytes_b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+    Ok(ScreenFrameResponse {
+        status,
+        ok,
+        seq: hdr_seq,
+        gray_mode,
+        bytes_b64,
+    })
+}
+
 #[tauri::command]
 pub async fn vfd_upload_file(
     target: String,

@@ -25,7 +25,7 @@
 class WsMirror {
 public:
     static constexpr uint16_t WS_PORT = 81;
-    static constexpr int MAX_CLIENTS = 2;
+    static constexpr int MAX_CLIENTS = 4;
     static constexpr size_t FB_SIZE = BoardPins::VFD_FB_BYTES; // 2024
     static constexpr size_t FB2_SIZE = FB_SIZE * 2u;           // 4048 (FW-36: [MSB][LSB] 2-bit gray)
     static constexpr uint8_t VM_FLAG_DIFF  = 0x01u;
@@ -35,7 +35,7 @@ public:
     static constexpr uint32_t HANDSHAKE_TIMEOUT_MS = 4000UL;
     static constexpr uint16_t HANDSHAKE_MAX_BYTES = 4096u;
     static constexpr uint32_t PING_INTERVAL_MS = 5000UL;
-    static constexpr uint32_t DEAD_TIMEOUT_MS = 18000UL;
+    static constexpr uint32_t DEAD_TIMEOUT_MS = 10000UL;
 
     // Pure lossless XOR + skip/lit RLE codec (also unit-tested on Host).
     // Returns encoded payload bytes (>=1), or 0 if diff would be >= FB_SIZE
@@ -75,9 +75,10 @@ private:
         uint32_t lastSentSeq = 0;
         bool hasPrev = false;
         bool prevGray2 = false;
-        uint8_t prev[FB2_SIZE]{};
+        // Allocated lazily in PSRAM (with DRAM fallback) to save ~32 KB internal SRAM!
+        uint8_t* prev = nullptr;
         // Non-blocking partial-write buffer (guarantees atomic WS frames)
-        uint8_t txBuf[TX_MAX_SIZE]{};
+        uint8_t* txBuf = nullptr;
         size_t txLen = 0;
         size_t txOff = 0;
         // FW-25B: streaming line-by-line handshake parser (supports headers up to 4096B,
@@ -96,6 +97,8 @@ private:
     };
 
     void acceptNewClients(uint32_t nowMs);
+    bool ensureSlotBuffers(ClientSlot& s);
+    bool ensureScratchBuffers();
     void closeSlot(ClientSlot& s);
     void serviceHandshake(ClientSlot& s, uint32_t nowMs);
     void serviceOpenRx(ClientSlot& s, uint32_t nowMs);
@@ -107,8 +110,8 @@ private:
     WiFiServer server_{WS_PORT};
     bool started_ = false;
     ClientSlot slots_[MAX_CLIENTS]{};
-    uint8_t curFrame_[FB2_SIZE]{};
-    uint8_t encTmp_[FB2_SIZE]{};
+    uint8_t* curFrame_ = nullptr;
+    uint8_t* encTmp_ = nullptr;
 
     uint32_t totalFramesSent_ = 0;
     uint32_t totalDiffFrames_ = 0;
